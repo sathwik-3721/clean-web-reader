@@ -1,0 +1,398 @@
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import axios from 'axios';
+import {
+  ArticleData,
+  AppError,
+  LibraryViewMode,
+  LoadingStageInfo,
+  ReaderPreferences,
+  SavedArticle,
+  TocHeading,
+} from './types';
+import { URLInput } from './components/URLInput';
+import { ReaderToolbar } from './components/ReaderToolbar';
+import { ArticleReader } from './components/ArticleReader';
+import {
+  getSavedArticles,
+  saveArticleToStorage,
+  deleteSavedArticle,
+  clearAllSavedArticles,
+  normalizeUrlForCache,
+  getReaderPreferences,
+  saveReaderPreferences,
+  getLibraryViewMode,
+  saveLibraryViewMode,
+} from './utils/storage';
+
+export default function App() {
+  const [preferences, setPreferences] = useState<ReaderPreferences>(() =>
+    getReaderPreferences()
+  );
+  const [libraryViewMode, setLibraryViewMode] = useState<LibraryViewMode>(() =>
+    getLibraryViewMode()
+  );
+
+  const [status, setStatus] = useState<'idle' | 'loading' | 'success' | 'error'>('idle');
+  const [loadingStage, setLoadingStage] = useState<LoadingStageInfo | null>(null);
+  const [appError, setAppError] = useState<AppError | null>(null);
+  const [article, setArticle] = useState<ArticleData | null>(null);
+  const [isFromCache, setIsFromCache] = useState<boolean>(false);
+
+  // Reader interactive session state
+  const [isFocusMode, setIsFocusMode] = useState<boolean>(false);
+  const [isTocOpen, setIsTocOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1280 : false
+  );
+  const [tocCount, setTocCount] = useState<number>(0);
+  const [scrollPercent, setScrollPercent] = useState<number>(0);
+  const [showCompactTitle, setShowCompactTitle] = useState<boolean>(false);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  // Saved articles from localStorage
+  const [savedArticles, setSavedArticles] = useState<SavedArticle[]>(() =>
+    getSavedArticles()
+  );
+
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Sync theme to document root (`data-theme` and `.dark` class) and persist preferences
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', preferences.theme);
+    if (preferences.theme === 'dark') {
+      root.classList.add('dark');
+    } else {
+      root.classList.remove('dark');
+    }
+    saveReaderPreferences(preferences);
+  }, [preferences]);
+
+  const handleUpdatePreferences = useCallback((partial: Partial<ReaderPreferences>) => {
+    setPreferences((prev) => ({ ...prev, ...partial }));
+  }, []);
+
+  const handleChangeLibraryViewMode = useCallback((mode: LibraryViewMode) => {
+    setLibraryViewMode(mode);
+    saveLibraryViewMode(mode);
+  }, []);
+
+  const showTransientFeedback = useCallback((message: string) => {
+    setActionFeedback(message);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => {
+      setActionFeedback(null);
+    }, 2200);
+  }, []);
+
+  // Reader keyboard shortcuts: `F` toggles Focus Mode, `Escape` exits Focus Mode
+  useEffect(() => {
+    if (status !== 'success' || !article) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+
+      if (e.key === 'Escape' && isFocusMode) {
+        setIsFocusMode(false);
+        return;
+      }
+
+      if (!isTyping && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setIsFocusMode((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [status, article, isFocusMode]);
+
+  const openArticleView = useCallback((data: ArticleData, cached: boolean) => {
+    setArticle(data);
+    setIsFromCache(cached);
+    setStatus('success');
+    setAppError(null);
+    setLoadingStage(null);
+    setIsFocusMode(false);
+    setScrollPercent(0);
+    setShowCompactTitle(false);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const fetchArticle = async (url: string, forceNetwork = false) => {
+    const normalizedInput = normalizeUrlForCache(url);
+    const cachedItem = !forceNetwork
+      ? savedArticles.find(
+          (item) => item.url && normalizeUrlForCache(item.url) === normalizedInput
+        )
+      : null;
+
+    if (cachedItem) {
+      saveArticleToStorage(cachedItem);
+      setSavedArticles(getSavedArticles());
+      openArticleView(cachedItem, true);
+      return;
+    }
+
+    setIsFromCache(false);
+    setStatus('loading');
+    setAppError(null);
+
+    setLoadingStage({
+      stage: 'validating',
+      step: 1,
+      totalSteps: 4,
+      label: 'Validating URL...',
+      description: 'Checking link syntax and web address validity...',
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 180));
+
+    setLoadingStage({
+      stage: 'fetching',
+      step: 2,
+      totalSteps: 4,
+      label: 'Fetching article...',
+      description: 'Connecting to host server and downloading web page...',
+    });
+
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setLoadingStage((prev) => {
+        if (!prev || prev.stage !== 'fetching') return prev;
+        return {
+          ...prev,
+          description:
+            'Direct server slow or restricting bots; querying public web archive mirror...',
+        };
+      });
+    }, 2200);
+
+    try {
+      const response = await axios.post('/api/fetch-article', { url });
+
+      if (timerRef.current) clearTimeout(timerRef.current);
+
+      setLoadingStage({
+        stage: 'parsing',
+        step: 3,
+        totalSteps: 4,
+        label: 'Parsing content...',
+        description: 'Analyzing article structure and stripping advertisements & trackers...',
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 260));
+
+      setLoadingStage({
+        stage: 'rendering',
+        step: 4,
+        totalSteps: 4,
+        label: 'Preparing reading view...',
+        description: 'Formatting editorial typography and saving an offline copy...',
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      saveArticleToStorage(response.data);
+      setSavedArticles(getSavedArticles());
+      openArticleView(response.data, false);
+    } catch (error: any) {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      console.error('Fetch article error:', error);
+      setStatus('error');
+      setLoadingStage(null);
+
+      if (error.response?.data) {
+        const data = error.response.data;
+        setAppError({
+          title: data.error || 'Extraction Failed',
+          message: data.message || data.error || 'Could not fetch this article.',
+          type: data.errorType || 'unknown',
+          suggestion: data.suggestion,
+          status: error.response.status,
+          url,
+        });
+      } else if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+        setAppError({
+          title: 'Request Timed Out',
+          message: 'The request took too long to complete. The server may be unreachable.',
+          type: 'timeout',
+          suggestion: 'Please verify the website is online and try again in a few moments.',
+          url,
+        });
+      } else {
+        setAppError({
+          title: 'Network Connection Issue',
+          message: error.message || 'Unable to connect to the article extractor.',
+          type: 'network_error',
+          suggestion: 'Check your internet connection or try a different article address.',
+          url,
+        });
+      }
+    }
+  };
+
+  const handleSelectRecentArticle = (saved: SavedArticle) => {
+    saveArticleToStorage(saved);
+    setSavedArticles(getSavedArticles());
+    openArticleView(saved, true);
+  };
+
+  const handleDeleteRecentArticle = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = deleteSavedArticle(id);
+    setSavedArticles(updated);
+  };
+
+  const handleClearAllRecent = () => {
+    clearAllSavedArticles();
+    setSavedArticles([]);
+  };
+
+  const closeReader = () => {
+    setArticle(null);
+    setIsFromCache(false);
+    setIsFocusMode(false);
+    setStatus('idle');
+    setAppError(null);
+    setLoadingStage(null);
+    setSavedArticles(getSavedArticles());
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const clearError = () => {
+    setAppError(null);
+    setStatus('idle');
+  };
+
+  const handleTocExtracted = useCallback((headings: TocHeading[]) => {
+    setTocCount(headings.length);
+  }, []);
+
+  const handleScrollMetricsChange = useCallback(
+    (percent: number, passedHeader: boolean) => {
+      setScrollPercent(percent);
+      setShowCompactTitle(passedHeader);
+    },
+    []
+  );
+
+  // Quick Reader Actions: Copy Clean Text, Share, Print
+  const handleCopyCleanText = useCallback(async () => {
+    if (!article) return;
+    try {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(article.contentHtml || '', 'text/html');
+      const bodyText = (doc.body.innerText || doc.body.textContent || '')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+
+      const headerLines = [
+        article.title,
+        article.author ? `By ${article.author}` : '',
+        article.url || '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      const fullPlainText = `${headerLines}\n\n${bodyText}`;
+      await navigator.clipboard.writeText(fullPlainText);
+      showTransientFeedback('Copied clean text');
+    } catch {
+      showTransientFeedback('Unable to copy text');
+    }
+  }, [article, showTransientFeedback]);
+
+  const handleShareArticle = useCallback(async () => {
+    if (!article) return;
+    const shareUrl = article.url || window.location.href;
+
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: article.title,
+          url: shareUrl,
+        });
+        showTransientFeedback('Shared article');
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      showTransientFeedback('Link copied');
+    } catch {
+      showTransientFeedback('Unable to share link');
+    }
+  }, [article, showTransientFeedback]);
+
+  const handlePrintArticle = useCallback(() => {
+    window.print();
+  }, []);
+
+  return (
+    <div className="min-h-screen bg-canvas text-ink transition-colors duration-200">
+      {status === 'success' && article ? (
+        <>
+          <ReaderToolbar
+            articleTitle={article.title}
+            articleUrl={article.url}
+            preferences={preferences}
+            onUpdatePreferences={handleUpdatePreferences}
+            onClose={closeReader}
+            isFromCache={isFromCache}
+            onRefresh={article.url ? () => fetchArticle(article.url!, true) : undefined}
+            isFocusMode={isFocusMode}
+            onToggleFocusMode={() => setIsFocusMode((prev) => !prev)}
+            isTocOpen={isTocOpen}
+            onToggleToc={() => setIsTocOpen((prev) => !prev)}
+            tocCount={tocCount}
+            scrollPercent={scrollPercent}
+            showCompactTitle={showCompactTitle}
+            onCopyCleanText={handleCopyCleanText}
+            onShareArticle={handleShareArticle}
+            onPrintArticle={handlePrintArticle}
+            actionFeedback={actionFeedback}
+          />
+          <ArticleReader
+            article={article}
+            preferences={preferences}
+            isFocusMode={isFocusMode}
+            onExitFocusMode={() => setIsFocusMode(false)}
+            isTocOpen={isTocOpen}
+            onCloseToc={() => setIsTocOpen(false)}
+            onTocExtracted={handleTocExtracted}
+            onScrollMetricsChange={handleScrollMetricsChange}
+            onBackToLibrary={closeReader}
+            onCopyCleanText={handleCopyCleanText}
+            onPrintArticle={handlePrintArticle}
+            actionFeedback={actionFeedback}
+          />
+        </>
+      ) : (
+        <URLInput
+          onSubmit={fetchArticle}
+          isLoading={status === 'loading'}
+          loadingStage={loadingStage}
+          error={appError}
+          onClearError={clearError}
+          recentArticles={savedArticles}
+          onSelectRecentArticle={handleSelectRecentArticle}
+          onDeleteRecentArticle={handleDeleteRecentArticle}
+          onClearAllRecent={handleClearAllRecent}
+          preferences={preferences}
+          onUpdatePreferences={handleUpdatePreferences}
+          libraryViewMode={libraryViewMode}
+          onChangeLibraryViewMode={handleChangeLibraryViewMode}
+        />
+      )}
+    </div>
+  );
+}

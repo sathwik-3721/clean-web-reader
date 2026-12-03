@@ -1,0 +1,57 @@
+# Read in Peace — Clean Web Reader
+
+A distraction-free web reader that fetches article URLs, strips away ads, popups, and sidebars, and renders clean long-form content in editorial typography with automatic local offline caching.
+
+## Features
+
+- **Multi-Stage Article Extraction (`POST /api/fetch-article`)**
+  - **Platform Adapters**: Native extraction for **Substack** posts, **Dev.to** articles, and **Medium** RSS feeds.
+  - **Universal Parsing**: HTML extraction powered by **Mozilla Readability** (`@mozilla/readability` + `jsdom`) with a **Cheerio** semantic fallback.
+  - **Resilient Fallbacks**: Automatically falls back to **Jina Reader** (`r.jina.ai`) and the **Internet Archive** (`web.archive.org`) when direct fetches hit anti-bot gates or client-rendered SPAs.
+  - **Image Proxy (`GET /api/proxy-image`)**: Streams hotlink-protected or cross-origin images with automatic fallback handling.
+- **Calm Editorial Reading View**
+  - **Themes**: **Light**, **Paper**, and **Dark** color palettes persisted to `localStorage`.
+  - **Typography & Layout**: Switch between **Serif** (`Source Serif 4`), **Sans** (`Plus Jakarta Sans`), and **Mono** (`JetBrains Mono`) presets, and adjust font size (`14–26px`), line width (`Compact`, `Standard`, `Wide`), and line spacing (`Tight`, `Balanced`, `Relaxed`).
+  - **Reader Utilities**: Auto-generated Table of Contents, scroll progress bar, **Focus Mode** (`F` to toggle, `Esc` to exit), Copy Clean Text, Share, and print-ready styles.
+- **Local-First Offline Library**
+  - Automatically caches up to 25 extracted articles in `localStorage` with instant reopening, keyword search, source filtering, and grid/list layouts.
+
+## Tech Stack
+
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Motion (`motion/react`), Lucide React, DOMPurify
+- **Backend**: Express, Axios, `@mozilla/readability`, JSDOM, Cheerio, Marked
+
+## Getting Started
+
+**Prerequisites:** Node.js
+
+1. Install dependencies:
+
+   ```sh
+   npm install
+   ```
+
+2. Start the development server (Express + Vite middleware on port `3000`):
+
+   ```sh
+   npm run dev
+   ```
+
+3. Open `http://localhost:3000` in your browser.
+
+### Available Scripts
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Run the Express + Vite development server via `tsx server.ts` |
+| `npm run lint` | Run TypeScript type-checking (`tsc --noEmit`) |
+| `npm run build` | Build the Vite client bundle and bundle `server.ts` into `dist/server.cjs` |
+| `npm start` | Run the production server (`node dist/server.cjs`) |
+| `npm run preview` | Preview the Vite production build |
+
+## Environment Variables
+
+No API keys are required to run the app. Only optional runtime flags are read from `process.env`:
+
+- `NODE_ENV` — Set to `production` to serve the built `dist/` bundle instead of Vite dev middleware ([server.ts](server.ts#L953)).
+- `DISABLE_HMR` — Set to `'true'` to disable Vite HMR and file watching ([vite.config.ts](vite.config.ts#L17-L19)).

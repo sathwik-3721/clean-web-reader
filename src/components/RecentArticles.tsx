@@ -1,0 +1,458 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Search,
+  LayoutGrid,
+  List,
+  Trash2,
+  ArrowUpRight,
+  X,
+  BookOpen,
+} from 'lucide-react';
+import { LibraryViewMode, SavedArticle } from '../types';
+
+interface RecentArticlesProps {
+  articles: SavedArticle[];
+  viewMode: LibraryViewMode;
+  onChangeViewMode: (mode: LibraryViewMode) => void;
+  onSelectArticle: (article: SavedArticle) => void;
+  onDeleteArticle: (id: string, e: React.MouseEvent) => void;
+  onClearAll: () => void;
+}
+
+function formatRelativeTime(timestamp: number): string {
+  const elapsed = Math.floor((Date.now() - timestamp) / 1000);
+  if (elapsed < 60) return 'Just now';
+  const minutes = Math.floor(elapsed / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  return new Date(timestamp).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
+function extractSourceLabel(article: SavedArticle): string {
+  if (article.sourceName && article.sourceName.trim()) {
+    return article.sourceName.trim();
+  }
+  if (article.url) {
+    try {
+      return new URL(article.url).hostname.replace(/^www\./, '');
+    } catch {
+      return 'Web Article';
+    }
+  }
+  return 'Web Article';
+}
+
+export function RecentArticles({
+  articles,
+  viewMode,
+  onChangeViewMode,
+  onSelectArticle,
+  onDeleteArticle,
+  onClearAll,
+}: RecentArticlesProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedSource, setSelectedSource] = useState<string>('all');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+
+  // Build unique list of publications for source filtering
+  const uniqueSources = useMemo(() => {
+    const counts = new Map<string, number>();
+    articles.forEach((item) => {
+      const source = extractSourceLabel(item);
+      counts.set(source, (counts.get(source) || 0) + 1);
+    });
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name]) => name);
+  }, [articles]);
+
+  // Reset source filter if the selected source was removed
+  const activeSource =
+    selectedSource === 'all' || uniqueSources.includes(selectedSource)
+      ? selectedSource
+      : 'all';
+
+  const filteredArticles = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return articles.filter((item) => {
+      const source = extractSourceLabel(item);
+      if (activeSource !== 'all' && source !== activeSource) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.title.toLowerCase().includes(q) ||
+        (item.author && item.author.toLowerCase().includes(q)) ||
+        source.toLowerCase().includes(q) ||
+        (item.url && item.url.toLowerCase().includes(q))
+      );
+    });
+  }, [articles, searchQuery, activeSource]);
+
+  const handleImageError = (id: string) => {
+    setBrokenImages((prev) => ({ ...prev, [id]: true }));
+  };
+
+  if (!articles || articles.length === 0) {
+    return (
+      <section id="library" className="w-full pt-12 border-t border-hairline">
+        <div className="flex items-baseline justify-between mb-6">
+          <h2 className="font-heading text-2xl font-semibold tracking-tight text-ink">
+            Saved Library
+          </h2>
+          <span className="text-xs text-ink-muted tabular-nums">0 articles offline</span>
+        </div>
+        <div className="rounded-xl border border-hairline bg-surface px-6 py-10 text-center">
+          <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-subtle text-ink-secondary mb-3">
+            <BookOpen size={18} strokeWidth={1.75} />
+          </div>
+          <p className="text-sm font-medium text-ink mb-1">Your offline reading shelf is empty</p>
+          <p className="text-sm text-ink-secondary max-w-md mx-auto">
+            Every article you extract is automatically saved locally so you can revisit and search it instantaneously without re-fetching.
+          </p>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section id="library" className="w-full pt-12 border-t border-hairline">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+        <div>
+          <div className="flex items-baseline gap-3">
+            <h2 className="font-heading text-2xl font-semibold tracking-tight text-ink">
+              Saved Library
+            </h2>
+            <span className="text-xs text-ink-muted tabular-nums">
+              {filteredArticles.length === articles.length
+                ? `${articles.length} ${articles.length === 1 ? 'article' : 'articles'} offline`
+                : `${filteredArticles.length} of ${articles.length} shown`}
+            </span>
+          </div>
+        </div>
+
+        {/* Controls: Search + View Mode + Safe Clear */}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Search Input */}
+          <div className="relative flex-1 sm:flex-initial sm:w-60">
+            <Search
+              size={14}
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search saved articles..."
+              aria-label="Search saved articles"
+              className="w-full h-9 pl-8 pr-7 text-xs rounded-lg bg-surface border border-hairline text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-ink-muted hover:text-ink cursor-pointer"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          {/* Grid / List Segmented Toggle */}
+          <div
+            role="group"
+            aria-label="Library layout"
+            className="inline-flex items-center p-0.5 rounded-lg bg-subtle border border-hairline"
+          >
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('grid')}
+              aria-label="Grid view"
+              aria-pressed={viewMode === 'grid'}
+              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'grid'
+                  ? 'bg-surface text-ink shadow-2xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              <LayoutGrid size={13} />
+              <span className="hidden md:inline">Grid</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('list')}
+              aria-label="List view"
+              aria-pressed={viewMode === 'list'}
+              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                viewMode === 'list'
+                  ? 'bg-surface text-ink shadow-2xs'
+                  : 'text-ink-secondary hover:text-ink'
+              }`}
+            >
+              <List size={13} />
+              <span className="hidden md:inline">List</span>
+            </button>
+          </div>
+
+          {/* Safe Two-Step Clear History */}
+          {confirmClear ? (
+            <div className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border border-[color:var(--status-danger-border)] bg-[color:var(--status-danger-bg)] text-xs">
+              <span className="text-[color:var(--status-danger)] font-medium whitespace-nowrap">
+                Clear all?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onClearAll();
+                  setConfirmClear(false);
+                }}
+                className="px-2 py-0.5 rounded font-semibold text-[color:var(--status-danger)] hover:underline cursor-pointer whitespace-nowrap"
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="px-1.5 py-0.5 rounded text-ink-secondary hover:text-ink cursor-pointer whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmClear(true)}
+              className="h-9 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-transparent text-xs font-medium text-ink-muted hover:text-[color:var(--status-danger)] hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+              title="Clear all saved articles"
+            >
+              <Trash2 size={13} />
+              <span className="hidden sm:inline">Clear</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Interactive Publication Source Filter Tabs */}
+      {uniqueSources.length > 1 && (
+        <div
+          role="tablist"
+          aria-label="Filter by source"
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 mb-5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeSource === 'all'}
+            onClick={() => setSelectedSource('all')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeSource === 'all'
+                ? 'bg-ink text-canvas'
+                : 'bg-subtle text-ink-secondary hover:text-ink'
+            }`}
+          >
+            All Sources
+          </button>
+          {uniqueSources.map((source) => {
+            const active = activeSource === source;
+            return (
+              <button
+                key={source}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedSource(source)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-ink text-canvas'
+                    : 'bg-subtle text-ink-secondary hover:text-ink'
+                }`}
+              >
+                {source}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Filtered Empty State */}
+      {filteredArticles.length === 0 ? (
+        <div className="rounded-xl border border-hairline bg-surface px-6 py-10 text-center">
+          <p className="text-sm font-medium text-ink mb-1">No matching articles found</p>
+          <p className="text-xs text-ink-secondary mb-4">
+            Try another keyword or clear your source filter.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setSelectedSource('all');
+            }}
+            className="px-3.5 py-2 rounded-lg text-xs font-medium bg-subtle text-ink hover:bg-hairline transition-colors cursor-pointer"
+          >
+            Reset filters
+          </button>
+        </div>
+      ) : viewMode === 'grid' ? (
+        /* GRID VIEW */
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {filteredArticles.map((item) => {
+            const source = extractSourceLabel(item);
+            const hasImage = Boolean(item.image) && !brokenImages[item.id];
+
+            return (
+              <div
+                key={item.id}
+                onClick={() => onSelectArticle(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectArticle(item);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                className="group flex flex-col justify-between rounded-xl bg-surface border border-hairline hover:border-ink-muted/60 transition-colors duration-150 cursor-pointer overflow-hidden text-left"
+              >
+                <div>
+                  {/* Optional Clean Cover Strip */}
+                  {hasImage && (
+                    <div className="aspect-[16/9] w-full bg-subtle overflow-hidden border-b border-hairline">
+                      <img
+                        src={item.image}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        onError={() => handleImageError(item.id)}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                      />
+                    </div>
+                  )}
+
+                  <div className="p-5">
+                    {/* Unboxed Metadata Line */}
+                    <div className="flex items-center gap-1.5 text-xs text-ink-muted mb-2.5 truncate">
+                      <span className="font-medium text-accent truncate">{source}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0 tabular-nums">
+                        {formatRelativeTime(item.savedAt)}
+                      </span>
+                    </div>
+
+                    {/* Title */}
+                    <h3 className="font-heading font-semibold text-[17px] leading-snug text-ink group-hover:text-accent transition-colors line-clamp-2 mb-2">
+                      {item.title}
+                    </h3>
+
+                    {/* Author */}
+                    {item.author && (
+                      <p className="text-xs text-ink-secondary line-clamp-1">
+                        By {item.author}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Footer Row */}
+                <div className="px-5 py-3.5 border-t border-hairline/70 flex items-center justify-between gap-2 text-xs text-ink-muted">
+                  <div className="flex items-center gap-1.5 tabular-nums truncate">
+                    {item.readingTime && <span>{item.readingTime} min read</span>}
+                    {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
+                    {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => onDeleteArticle(item.id, e)}
+                      aria-label={`Remove ${item.title} from library`}
+                      title="Remove from library"
+                      className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-all cursor-pointer"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                    <span
+                      aria-hidden="true"
+                      className="p-1 text-ink-muted group-hover:text-accent transition-colors"
+                    >
+                      <ArrowUpRight size={15} />
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* LIST VIEW */
+        <div className="rounded-xl bg-surface border border-hairline divide-y divide-hairline overflow-hidden">
+          {filteredArticles.map((item) => {
+            const source = extractSourceLabel(item);
+            return (
+              <div
+                key={item.id}
+                onClick={() => onSelectArticle(item)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectArticle(item);
+                  }
+                }}
+                role="button"
+                tabIndex={0}
+                className="group flex items-center justify-between gap-4 px-5 py-4 hover:bg-subtle/50 transition-colors duration-150 cursor-pointer text-left"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-muted mb-1">
+                    <span className="font-medium text-accent">{source}</span>
+                    {item.author && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="truncate max-w-[200px]">{item.author}</span>
+                      </>
+                    )}
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">{formatRelativeTime(item.savedAt)}</span>
+                  </div>
+                  <h3 className="font-heading font-semibold text-base text-ink group-hover:text-accent transition-colors truncate">
+                    {item.title}
+                  </h3>
+                </div>
+
+                <div className="flex items-center gap-3 shrink-0">
+                  <div className="hidden sm:flex items-center gap-1.5 text-xs text-ink-muted tabular-nums">
+                    {item.readingTime && <span>{item.readingTime} min</span>}
+                    {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
+                    {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => onDeleteArticle(item.id, e)}
+                    aria-label={`Remove ${item.title} from library`}
+                    title="Remove from library"
+                    className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-all cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                  <ArrowUpRight
+                    size={16}
+                    className="text-ink-muted group-hover:text-accent transition-colors"
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,271 @@
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  ArrowLeft,
+  List,
+  Maximize2,
+  Minimize2,
+  Copy,
+  Share2,
+  Printer,
+  RotateCw,
+  Check,
+  MoreHorizontal,
+} from 'lucide-react';
+import { ReaderPreferences } from '../types';
+import { ReadInPeaceLogo } from './ReadInPeaceLogo';
+import { AppearancePopover } from './AppearancePopover';
+
+interface ReaderToolbarProps {
+  articleTitle: string;
+  articleUrl?: string;
+  preferences: ReaderPreferences;
+  onUpdatePreferences: (partial: Partial<ReaderPreferences>) => void;
+  onClose: () => void;
+  isFromCache?: boolean;
+  onRefresh?: () => void;
+  isFocusMode: boolean;
+  onToggleFocusMode: () => void;
+  isTocOpen: boolean;
+  onToggleToc: () => void;
+  tocCount: number;
+  scrollPercent: number;
+  showCompactTitle: boolean;
+  onCopyCleanText: () => void;
+  onShareArticle: () => void;
+  onPrintArticle: () => void;
+  actionFeedback: string | null;
+}
+
+export function ReaderToolbar({
+  articleTitle,
+  articleUrl,
+  preferences,
+  onUpdatePreferences,
+  onClose,
+  isFromCache = false,
+  onRefresh,
+  isFocusMode,
+  onToggleFocusMode,
+  isTocOpen,
+  onToggleToc,
+  tocCount,
+  scrollPercent,
+  showCompactTitle,
+  onCopyCleanText,
+  onShareArticle,
+  onPrintArticle,
+  actionFeedback,
+}: ReaderToolbarProps) {
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!actionsOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (actionsRef.current && !actionsRef.current.contains(e.target as Node)) {
+        setActionsOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActionsOpen(false);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [actionsOpen]);
+
+  return (
+    <header
+      style={{ backgroundColor: 'var(--bg-elevated-blur)' }}
+      className={`no-print sticky top-0 z-40 w-full backdrop-blur-md border-b border-hairline transition-all duration-200 ${
+        isFocusMode
+          ? '-translate-y-full opacity-0 pointer-events-none'
+          : 'translate-y-0 opacity-100'
+      }`}
+    >
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+        {/* Left: Back to Library */}
+        <div className="flex items-center gap-3 min-w-0 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="inline-flex items-center gap-2 h-9 px-2.5 rounded-lg text-xs sm:text-sm font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0 group"
+            title="Return to saved library"
+          >
+            <ArrowLeft
+              size={15}
+              className="group-hover:-translate-x-0.5 transition-transform shrink-0"
+            />
+            <ReadInPeaceLogo size={20} variant="mark" />
+            <span className="hidden xs:inline">Library</span>
+          </button>
+        </div>
+
+        {/* Center: Quiet Scrolled Title + Progress + Offline State */}
+        <div className="hidden md:flex items-center justify-center gap-2.5 min-w-0 flex-1 px-4">
+          {actionFeedback ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-accent">
+              <Check size={13} strokeWidth={2.25} />
+              <span>{actionFeedback}</span>
+            </span>
+          ) : (
+            <div className="flex items-center gap-2 text-xs text-ink-muted min-w-0">
+              {showCompactTitle && (
+                <>
+                  <span className="font-medium text-ink truncate max-w-[300px] lg:max-w-[420px]">
+                    {articleTitle}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span className="font-mono tabular-nums shrink-0">{scrollPercent}%</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">
+                {isFromCache ? 'Offline copy' : 'Saved offline'}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Appearance, TOC, Quick Actions, Focus Mode */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Mobile feedback toast indicator */}
+          {actionFeedback && (
+            <span className="md:hidden inline-flex items-center gap-1 text-[11px] font-medium text-accent mr-1 whitespace-nowrap">
+              <Check size={12} />
+              <span>{actionFeedback}</span>
+            </span>
+          )}
+
+          {/* Appearance & Typography Popover */}
+          <AppearancePopover
+            preferences={preferences}
+            onUpdatePreferences={onUpdatePreferences}
+            mode="full"
+          />
+
+          {/* Table of Contents Toggle */}
+          {tocCount > 0 && (
+            <button
+              type="button"
+              onClick={onToggleToc}
+              aria-pressed={isTocOpen}
+              aria-label="Toggle table of contents"
+              title="Table of contents"
+              className={`inline-flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isTocOpen
+                  ? 'bg-accent-soft border-accent/30 text-accent'
+                  : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
+              }`}
+            >
+              <List size={14} strokeWidth={1.75} />
+              <span className="hidden lg:inline">Contents</span>
+              <span className="text-[11px] font-mono tabular-nums opacity-75">
+                {tocCount}
+              </span>
+            </button>
+          )}
+
+          {/* Quick Actions Dropdown (Copy Clean Text, Share, Print, Refresh) */}
+          <div ref={actionsRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setActionsOpen((prev) => !prev)}
+              aria-expanded={actionsOpen}
+              aria-haspopup="menu"
+              aria-label="Article actions"
+              title="Article actions"
+              className={`inline-flex items-center justify-center h-9 w-9 rounded-lg border transition-colors shrink-0 cursor-pointer ${
+                actionsOpen
+                  ? 'bg-subtle border-hairline text-ink'
+                  : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
+              }`}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+
+            {actionsOpen && (
+              <div
+                role="menu"
+                style={{ boxShadow: 'var(--shadow-popover)' }}
+                className="absolute right-0 mt-2 w-52 rounded-xl bg-surface border border-hairline py-1.5 z-50 text-xs"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCopyCleanText();
+                    setActionsOpen(false);
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                >
+                  <Copy size={14} className="text-ink-secondary shrink-0" />
+                  <span>Copy clean text</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onShareArticle();
+                    setActionsOpen(false);
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                >
+                  <Share2 size={14} className="text-ink-secondary shrink-0" />
+                  <span>{articleUrl ? 'Share article link' : 'Copy title'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActionsOpen(false);
+                    onPrintArticle();
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                >
+                  <Printer size={14} className="text-ink-secondary shrink-0" />
+                  <span>Print view</span>
+                </button>
+
+                {isFromCache && onRefresh && (
+                  <>
+                    <div className="my-1 h-px bg-hairline" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setActionsOpen(false);
+                        onRefresh();
+                      }}
+                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                    >
+                      <RotateCw size={14} className="text-ink-secondary shrink-0" />
+                      <span>Refresh from web</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Focus Mode Toggle */}
+          <button
+            type="button"
+            onClick={onToggleFocusMode}
+            aria-pressed={isFocusMode}
+            aria-label="Enter distraction-free focus mode"
+            title="Focus mode (F)"
+            className="inline-flex items-center justify-center h-9 w-9 rounded-lg border border-hairline bg-surface text-ink-secondary hover:text-ink hover:bg-subtle/60 transition-colors shrink-0 cursor-pointer"
+          >
+            {isFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+        </div>
+      </div>
+    </header>
+  );
+}
