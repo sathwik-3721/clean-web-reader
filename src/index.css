@@ -138,6 +138,22 @@
   }
 }
 
+/* Native modal dialog backdrop and scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(17, 19, 24, 0.36);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+[data-theme="dark"] dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.6);
+}
+
 /* Dark mode optical tracking compensation for body copy */
 [data-theme="dark"] .reader-content {
   letter-spacing: 0.01em;

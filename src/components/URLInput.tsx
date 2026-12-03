@@ -89,11 +89,9 @@ export function URLInput({
   const [url, setUrl] = useState('');
   const [isFocused, setIsFocused] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
-  const [isLogoPulsing, setIsLogoPulsing] = useState(false);
-  const [isBrandInfoOpen, setIsBrandInfoOpen] = useState(false);
   const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const brandInfoRef = useRef<HTMLDivElement>(null);
+  const aboutDialogRef = useRef<HTMLDialogElement>(null);
 
   const trimmedUrl = url.trim();
   const cachedMatch = trimmedUrl
@@ -116,30 +114,41 @@ export function URLInput({
     }
   }, [error]);
 
+  // Fallback light-dismiss for browsers without <dialog closedby="any">
   useEffect(() => {
-    if (!isBrandInfoOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (brandInfoRef.current && !brandInfoRef.current.contains(e.target as Node)) {
-        setIsBrandInfoOpen(false);
+    const dialog = aboutDialogRef.current;
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+
+    const isOutside = (e: PointerEvent) => {
+      const rect = dialog.getBoundingClientRect();
+      return (
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      );
+    };
+
+    let pressedOutside = false;
+    const handlePointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const handlePointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) {
+        dialog.close();
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsBrandInfoOpen(false);
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isBrandInfoOpen]);
 
-  const handleHeroLogoClick = () => {
-    setIsLogoPulsing(false);
-    requestAnimationFrame(() => {
-      setIsLogoPulsing(true);
-    });
-    setIsBrandInfoOpen((prev) => !prev);
+    dialog.addEventListener('pointerdown', handlePointerDown);
+    dialog.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', handlePointerDown);
+      dialog.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, []);
+
+  const openAboutDialog = () => {
+    aboutDialogRef.current?.showModal();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -282,6 +291,13 @@ export function URLInput({
             >
               Curated
             </a>
+            <button
+              type="button"
+              onClick={openAboutDialog}
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              About
+            </button>
           </nav>
 
           {/* Zone 3: Single theme action */}
@@ -299,63 +315,8 @@ export function URLInput({
       <main id="extract" className="flex-1 w-full max-w-5xl mx-auto px-6 pt-14 pb-20 sm:pt-20 sm:pb-24">
         {/* HERO & URL EXTRACTOR */}
         <section className="max-w-3xl mx-auto text-center mb-16 sm:mb-20">
-          <div
-            ref={brandInfoRef}
-            className="relative flex justify-center mb-6"
-          >
-            <ReadInPeaceLogo
-              size={52}
-              variant="boxed"
-              animateEntrance
-              isPulsing={isLogoPulsing}
-              onPulseEnd={() => setIsLogoPulsing(false)}
-              onMarkClick={handleHeroLogoClick}
-              ariaExpanded={isBrandInfoOpen}
-            />
-
-            <AnimatePresence>
-              {isBrandInfoOpen && (
-                <motion.div
-                  role="dialog"
-                  aria-label="Brand Info"
-                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ boxShadow: 'var(--shadow-popover)' }}
-                  className="absolute top-full mt-3 z-50 w-80 sm:w-96 rounded-xl bg-surface border border-hairline p-5 text-left"
-                >
-                  <div className="flex items-start justify-between gap-3 mb-2.5">
-                    <div>
-                      <span className="block text-[11px] font-medium text-accent mb-0.5">
-                        Brand Info
-                      </span>
-                      <h2 className="font-heading text-base font-semibold text-ink">
-                        Read in Peace
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsBrandInfoOpen(false)}
-                      aria-label="Close brand info"
-                      className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
-                  <p className="text-xs sm:text-[13px] text-ink-secondary leading-relaxed mb-3">
-                    Our mission is to restore calm, focused reading across the open web. Read in Peace strips away intrusive ads, popups, and clutter so long-form writing can be experienced with editorial typography, tailored themes, and private offline access.
-                  </p>
-                  <div className="pt-2.5 border-t border-hairline flex items-center gap-2 text-[11px] text-ink-muted">
-                    <span>Zero clutter</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Editorial typography</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Local-first offline shelf</span>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+          <div className="flex justify-center mb-6">
+            <ReadInPeaceLogo size={52} variant="boxed" animateEntrance />
           </div>
 
           <motion.h1
@@ -718,18 +679,71 @@ export function URLInput({
             <span aria-hidden="true">·</span>
             <span>Distraction-free web reading</span>
           </div>
-          <a
-            href="#extract"
-            onClick={(e) => {
-              e.preventDefault();
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className="hover:text-ink transition-colors"
-          >
-            Back to top
-          </a>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={openAboutDialog}
+              className="hover:text-ink transition-colors cursor-pointer"
+            >
+              About
+            </button>
+            <a
+              href="#extract"
+              onClick={(e) => {
+                e.preventDefault();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="hover:text-ink transition-colors"
+            >
+              Back to top
+            </a>
+          </div>
         </div>
       </footer>
+
+      {/* ABOUT MODAL DIALOG */}
+      <dialog
+        ref={aboutDialogRef}
+        {...({ closedby: 'any' } as React.DialogHTMLAttributes<HTMLDialogElement>)}
+        aria-labelledby="about-dialog-title"
+        style={{ boxShadow: 'var(--shadow-popover)' }}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-surface border border-hairline p-6 text-left text-ink"
+      >
+        <div className="flex items-start justify-between gap-4 mb-4">
+          <div className="flex items-center gap-3">
+            <ReadInPeaceLogo size={40} variant="boxed" />
+            <div>
+              <span className="block text-[11px] font-medium text-accent mb-0.5">
+                About
+              </span>
+              <h1 id="about-dialog-title" className="font-heading text-lg font-semibold text-ink leading-tight">
+                Read in Peace
+              </h1>
+            </div>
+          </div>
+          <form method="dialog">
+            <button
+              type="submit"
+              aria-label="Close about dialog"
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </form>
+        </div>
+
+        <p className="text-sm text-ink-secondary leading-relaxed mb-4">
+          Our mission is to restore calm, focused reading across the open web. Read in Peace strips away intrusive ads, popups, and clutter so long-form writing can be experienced with editorial typography, tailored themes, and private offline access.
+        </p>
+
+        <div className="pt-3.5 border-t border-hairline flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-muted">
+          <span>Zero clutter</span>
+          <span aria-hidden="true">·</span>
+          <span>Editorial typography</span>
+          <span aria-hidden="true">·</span>
+          <span>Local-first offline shelf</span>
+        </div>
+      </dialog>
     </div>
   );
 }

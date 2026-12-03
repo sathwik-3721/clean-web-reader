@@ -23,6 +23,7 @@ import {
   getLibraryViewMode,
   saveLibraryViewMode,
 } from './utils/storage';
+import { updateFaviconForTheme } from './utils/favicon';
 
 export default function App() {
   const [preferences, setPreferences] = useState<ReaderPreferences>(() =>
@@ -66,6 +67,7 @@ export default function App() {
       root.classList.remove('dark');
     }
     saveReaderPreferences(preferences);
+    updateFaviconForTheme(preferences.theme);
   }, [preferences]);
 
   const handleUpdatePreferences = useCallback((partial: Partial<ReaderPreferences>) => {
