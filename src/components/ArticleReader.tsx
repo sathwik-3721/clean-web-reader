@@ -15,6 +15,7 @@ import { ARTICLE_SANITIZE_CONFIG } from '../utils/sanitizeConfig';
 
 interface ArticleReaderProps {
   article: ArticleData;
+  initialScrollPercent?: number;
   preferences: ReaderPreferences;
   isFocusMode: boolean;
   onExitFocusMode: () => void;
@@ -58,6 +59,7 @@ function slugifyHeading(text: string, index: number): string {
 
 export function ArticleReader({
   article,
+  initialScrollPercent,
   preferences,
   isFocusMode,
   onExitFocusMode,
@@ -79,6 +81,7 @@ export function ArticleReader({
   const heroImgRef = useRef<HTMLImageElement>(null);
   const headerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const restoredKeyRef = useRef<string | null>(null);
 
   // Sanitize HTML and deterministically assign anchor IDs to h1/h2/h3 headings in one DOM pass
   const { processedHtml, tocHeadings } = useMemo(() => {
@@ -157,6 +160,24 @@ export function ArticleReader({
     damping: 30,
     restDelta: 0.001,
   });
+
+  // Restore reading position once when opening a previously saved article
+  useEffect(() => {
+    const articleKey = article.url || article.title;
+    if (restoredKeyRef.current === articleKey) return;
+    restoredKeyRef.current = articleKey;
+
+    if (!initialScrollPercent || initialScrollPercent <= 2) return;
+    const rafId = requestAnimationFrame(() => {
+      const docHeight =
+        document.documentElement.scrollHeight - document.documentElement.clientHeight;
+      if (docHeight > 0) {
+        const targetY = Math.round((Math.min(100, initialScrollPercent) / 100) * docHeight);
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [article.url, article.title, initialScrollPercent, processedHtml]);
 
   // Track numeric scroll percentage and whether user scrolled past article title
   useEffect(() => {

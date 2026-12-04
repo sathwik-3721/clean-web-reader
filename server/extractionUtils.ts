@@ -1,9 +1,46 @@
+import axios from "axios";
 import * as cheerio from "cheerio";
 import dns from "node:dns";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import { normalizeUrlForCache } from "../shared/urlNormalize.ts";
 
 export { normalizeUrlForCache as normalizeCacheKey };
+
+export const MAX_ARTICLE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+export function isHostOrSubdomain(hostname: string, domain: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+export const defaultHttpGet: HttpGetFn = (url, config = {}) => {
+  const { resolvedIp, ...axiosConfig } = config as Record<string, any>;
+  if (resolvedIp && typeof resolvedIp === "string") {
+    const family = net.isIP(resolvedIp);
+    if (family === 4 || family === 6) {
+      const pinnedLookup = (
+        _hostname: string,
+        options: any,
+        callback?: (...args: any[]) => void
+      ) => {
+        const cb = typeof options === "function" ? options : callback;
+        if (!cb) return;
+        if (options && typeof options === "object" && options.all) {
+          cb(null, [{ address: resolvedIp, family }]);
+        } else {
+          cb(null, resolvedIp, family);
+        }
+      };
+      axiosConfig.httpAgent = new http.Agent({ lookup: pinnedLookup as any });
+      axiosConfig.httpsAgent = new https.Agent({ lookup: pinnedLookup as any });
+    }
+  }
+  axiosConfig.proxy = false;
+  return axios.get(url, axiosConfig);
+};
 
 export type LookupAddressFn = (hostname: string) => Promise<{ address: string }[]>;
 
@@ -350,6 +387,159 @@ export async function fetchWithSafeRedirects(
   }
 
   throw new Error("Exceeded maximum redirects");
+}
+
+function buildTooLargeHtmlError(maxBytes: number): HttpErrorPayload {
+  return {
+    status: 413,
+    body: {
+      error: "Article Too Large",
+      errorType: "parse_error",
+      message: `The remote page exceeds the ${(maxBytes / (1024 * 1024)).toFixed(0)} MB maximum size limit.`,
+      suggestion: "Please enter a link to a standard web article rather than a large file download."
+    }
+  };
+}
+
+/**
+ * Validates HTTP Content-Type and Content-Length immediately on header arrival before reading
+ * a streaming HTML body, destroying non-HTML or oversized streams prior to buffering.
+ */
+export async function readHtmlResponseWithGuard(
+  response: HttpResponseLike,
+  maxBytes = MAX_ARTICLE_BYTES,
+  signal?: AbortSignal
+): Promise<{ ok: true; html: string } | { ok: false; error: HttpErrorPayload }> {
+  const destroyBody = () => {
+    if (typeof response.data?.destroy === "function") {
+      response.data.destroy();
+    }
+  };
+
+  const rawContentType =
+    response.headers?.["content-type"] ?? response.headers?.["Content-Type"];
+  const contentType =
+    typeof rawContentType === "string" ? rawContentType : String(rawContentType || "");
+  const mime = contentType.split(";")[0].trim().toLowerCase();
+
+  if (mime && !mime.includes("text/html") && !mime.includes("application/xhtml+xml")) {
+    destroyBody();
+    return {
+      ok: false,
+      error: {
+        status: 415,
+        body: {
+          error: "Unsupported Content Type",
+          errorType: "parse_error",
+          message: `The URL points to non-HTML content (${mime}).`,
+          suggestion:
+            "Please enter a link to a readable text web page rather than a media file or raw API endpoint."
+        }
+      }
+    };
+  }
+
+  const rawLength = Number(
+    response.headers?.["content-length"] ?? response.headers?.["Content-Length"]
+  );
+  if (Number.isFinite(rawLength) && rawLength > maxBytes) {
+    destroyBody();
+    return { ok: false, error: buildTooLargeHtmlError(maxBytes) };
+  }
+
+  const body = response.data;
+  if (typeof body === "string") {
+    if (Buffer.byteLength(body, "utf8") > maxBytes) {
+      return { ok: false, error: buildTooLargeHtmlError(maxBytes) };
+    }
+    return { ok: true, html: body };
+  }
+
+  if (Buffer.isBuffer(body) || body instanceof Uint8Array) {
+    if (body.byteLength > maxBytes) {
+      return { ok: false, error: buildTooLargeHtmlError(maxBytes) };
+    }
+    return { ok: true, html: Buffer.from(body).toString("utf8") };
+  }
+
+  if (body && typeof body.on === "function") {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let settled = false;
+
+      const cleanup = () => {
+        if (typeof body.off === "function") {
+          body.off("data", onData);
+          body.off("end", onEnd);
+        }
+        if (signal) {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
+
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        destroyBody();
+        const abortErr: any = new Error("Request budget exceeded");
+        abortErr.code = "ERR_CANCELED";
+        reject(abortErr);
+      };
+
+      const onData = (chunk: Buffer | Uint8Array | string) => {
+        if (settled) return;
+        const buf =
+          typeof chunk === "string"
+            ? Buffer.from(chunk, "utf8")
+            : Buffer.isBuffer(chunk)
+              ? chunk
+              : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > maxBytes) {
+          settled = true;
+          cleanup();
+          destroyBody();
+          resolve({ ok: false, error: buildTooLargeHtmlError(maxBytes) });
+          return;
+        }
+        chunks.push(buf);
+      };
+
+      const onEnd = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve({ ok: true, html: Buffer.concat(chunks).toString("utf8") });
+      };
+
+      const onError = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+
+      body.on("data", onData);
+      body.on("end", onEnd);
+      body.on("error", onError);
+    });
+  }
+
+  const fallbackText = String(body ?? "");
+  if (Buffer.byteLength(fallbackText, "utf8") > maxBytes) {
+    return { ok: false, error: buildTooLargeHtmlError(maxBytes) };
+  }
+  return { ok: true, html: fallbackText };
 }
 
 // Helper to extract best candidate from srcset

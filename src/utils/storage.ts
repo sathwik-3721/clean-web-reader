@@ -10,6 +10,39 @@ const IDB_STORE = "articles";
 const PREFS_STORAGE_KEY = "read_in_peace_preferences_v1";
 const VIEW_MODE_KEY = "read_in_peace_library_view_v1";
 const MAX_SAVED_ARTICLES = 25;
+const MAX_PLAIN_TEXT_CHARS = 200_000;
+
+/**
+ * Strip HTML markup into normalized plain text for offline full-text library search.
+ */
+export function extractPlainTextFromHtml(html: string): string {
+  if (!html || typeof html !== "string") return "";
+  const withoutIgnored = html
+    .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<(?:br|hr)\s*\/?>/gi, " ")
+    .replace(/<\/(?:p|div|li|h[1-6]|blockquote|tr|section|article)>/gi, " ")
+    .replace(/<[^>]+>/g, " ");
+
+  const decoded = withoutIgnored
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&mdash;/gi, "—")
+    .replace(/&ndash;/gi, "–")
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : " ";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : " ";
+    });
+
+  return decoded.replace(/\s+/g, " ").trim().slice(0, MAX_PLAIN_TEXT_CHARS);
+}
 
 export const DEFAULT_READER_PREFERENCES: ReaderPreferences = {
   theme: "light",
@@ -125,9 +158,13 @@ export function getSavedArticles(): SavedArticle[] {
  * Automatically places the most recently saved article at index 0.
  */
 export function saveArticleToStorage(article: ArticleData): SavedArticle {
-  const currentList = getSavedArticles();
-  const { savedItem, normalizedNew } = buildSavedArticleItem(article);
-  const remaining = currentList.filter((item) => !isDuplicateArticle(item, article, savedItem.id, normalizedNew));
+  const existingList = getSavedArticles();
+  const normalizedNew = normalizeUrlForCache(article.url);
+  const existingMatch = existingList.find((item) =>
+    isDuplicateArticle(item, article, article.url ? normalizedNew : "", normalizedNew)
+  );
+  const { savedItem } = buildSavedArticleItem(article, existingMatch);
+  const remaining = existingList.filter((item) => !isDuplicateArticle(item, article, savedItem.id, normalizedNew));
 
   let updatedList = [savedItem, ...remaining].slice(0, MAX_SAVED_ARTICLES);
 
@@ -187,6 +224,10 @@ export function isValidSavedArticle(item: unknown): item is SavedArticle {
   if (candidate.url !== undefined && typeof candidate.url !== "string") return false;
   if (candidate.image !== undefined && typeof candidate.image !== "string") return false;
   if (candidate.publishedAt !== undefined && typeof candidate.publishedAt !== "string") return false;
+  if (candidate.lastScrollPercent !== undefined && typeof candidate.lastScrollPercent !== "number") return false;
+  if (candidate.plainText !== undefined && typeof candidate.plainText !== "string") return false;
+  if (candidate.isFavorite !== undefined && typeof candidate.isFavorite !== "boolean") return false;
+  if (candidate.isArchived !== undefined && typeof candidate.isArchived !== "boolean") return false;
   return true;
 }
 
@@ -211,15 +252,36 @@ function sortArticlesDesc(articles: SavedArticle[]): SavedArticle[] {
   return [...articles].sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
 }
 
-function buildSavedArticleItem(article: ArticleData): { savedItem: SavedArticle; normalizedNew: string } {
+function buildSavedArticleItem(
+  article: ArticleData & Partial<SavedArticle>,
+  existingMatch?: SavedArticle
+): {
+  savedItem: SavedArticle;
+  normalizedNew: string;
+} {
   const normalizedNew = normalizeUrlForCache(article.url);
-  const id = article.url ? normalizedNew : `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = article.url
+    ? normalizedNew
+    : article.id || existingMatch?.id || `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const rawScroll = article.lastScrollPercent ?? existingMatch?.lastScrollPercent;
+  const clampedScroll =
+    typeof rawScroll === "number" && Number.isFinite(rawScroll)
+      ? Math.min(100, Math.max(0, Math.round(rawScroll)))
+      : undefined;
+  const isFavorite = article.isFavorite ?? existingMatch?.isFavorite;
+  const isArchived = article.isArchived ?? existingMatch?.isArchived;
+  const plainText = extractPlainTextFromHtml(article.contentHtml);
+
   return {
     normalizedNew,
     savedItem: {
       ...article,
       id,
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      plainText,
+      ...(clampedScroll !== undefined ? { lastScrollPercent: clampedScroll } : {}),
+      ...(isFavorite !== undefined ? { isFavorite } : {}),
+      ...(isArchived !== undefined ? { isArchived } : {})
     }
   };
 }
@@ -340,8 +402,12 @@ export async function saveArticleToDb(
   }
 
   try {
-    const { savedItem, normalizedNew } = buildSavedArticleItem(article);
     const existing = await readAllFromDb(db);
+    const normalizedNew = normalizeUrlForCache(article.url);
+    const existingMatch = existing.find((item) =>
+      isDuplicateArticle(item, article, article.url ? normalizedNew : "", normalizedNew)
+    );
+    const { savedItem } = buildSavedArticleItem(article, existingMatch);
     const duplicateIds = existing
       .filter((item) => isDuplicateArticle(item, article, savedItem.id, normalizedNew))
       .map((item) => item.id)
@@ -417,6 +483,112 @@ export async function clearAllSavedArticlesFromDb(idbFactory?: IDBFactory): Prom
     await txDone(tx);
   } catch (err) {
     console.warn("[Storage] Failed to clear articles from IndexedDB:", err);
+  } finally {
+    db.close();
+  }
+}
+
+async function patchSavedArticle(
+  idOrUrl: string,
+  updater: (match: SavedArticle) => SavedArticle,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  if (!idOrUrl) return [];
+  const targetNorm = normalizeUrlForCache(idOrUrl);
+
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    const list = getSavedArticles();
+    const idx = list.findIndex((item) => matchesIdOrUrl(item, idOrUrl, targetNorm));
+    if (idx === -1) return sortArticlesDesc(list);
+    list[idx] = updater(list[idx]);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // ignore storage quota errors on metadata updates
+    }
+    return sortArticlesDesc(list);
+  }
+
+  try {
+    const existing = await readAllFromDb(db);
+    const match = existing.find((item) => matchesIdOrUrl(item, idOrUrl, targetNorm));
+    if (!match) return existing;
+
+    const updatedItem = updater(match);
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(updatedItem);
+    await txDone(tx);
+
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] Failed to update saved article metadata:", err);
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Update the reading scroll percentage (0-100) for a saved article without reordering savedAt.
+ */
+export async function updateArticleScrollProgress(
+  idOrUrl: string,
+  scrollPercent: number,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  const clamped = Math.min(100, Math.max(0, Math.round(scrollPercent)));
+  return patchSavedArticle(
+    idOrUrl,
+    (match) => ({ ...match, lastScrollPercent: clamped }),
+    idbFactory
+  );
+}
+
+/**
+ * Update triage flags (`isFavorite`, `isArchived`) on a saved article without reordering savedAt.
+ */
+export async function updateArticleFlagsInDb(
+  idOrUrl: string,
+  flags: { isFavorite?: boolean; isArchived?: boolean },
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  return patchSavedArticle(
+    idOrUrl,
+    (match) => ({ ...match, ...flags }),
+    idbFactory
+  );
+}
+
+/**
+ * Restore a previously deleted SavedArticle with its original id, savedAt, and scroll progress.
+ */
+export async function restoreSavedArticleInDb(
+  saved: SavedArticle,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    const current = getSavedArticles();
+    const targetNorm = normalizeUrlForCache(saved.url);
+    const filtered = current.filter((item) => !matchesIdOrUrl(item, saved.id, targetNorm));
+    const restored = sortArticlesDesc([saved, ...filtered]).slice(0, MAX_SAVED_ARTICLES);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(restored));
+    } catch {
+      // ignore fallback quota errors
+    }
+    return restored;
+  }
+
+  try {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(saved);
+    await txDone(tx);
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] Failed to restore article to IndexedDB:", err);
+    return [];
   } finally {
     db.close();
   }

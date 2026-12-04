@@ -37,11 +37,16 @@ interface HomeViewProps {
   recentArticles: SavedArticle[];
   onSelectRecentArticle: (article: SavedArticle) => void;
   onDeleteRecentArticle: (id: string, e: React.MouseEvent) => void;
+  onToggleFavoriteRecentArticle: (id: string, e: React.MouseEvent) => void;
+  onToggleArchiveRecentArticle: (id: string, e: React.MouseEvent) => void;
   onClearAllRecent: () => void;
+  isOnline: boolean;
   preferences: ReaderPreferences;
   onUpdatePreferences: (partial: Partial<ReaderPreferences>) => void;
   libraryViewMode: LibraryViewMode;
   onChangeLibraryViewMode: (mode: LibraryViewMode) => void;
+  undoTitle?: string | null;
+  onUndoDelete?: () => void;
 }
 
 const CURATED_ESSAYS = [
@@ -80,11 +85,16 @@ export function HomeView({
   recentArticles,
   onSelectRecentArticle,
   onDeleteRecentArticle,
+  onToggleFavoriteRecentArticle,
+  onToggleArchiveRecentArticle,
   onClearAllRecent,
+  isOnline,
   preferences,
   onUpdatePreferences,
   libraryViewMode,
   onChangeLibraryViewMode,
+  undoTitle,
+  onUndoDelete,
 }: HomeViewProps) {
   const [url, setUrl] = useState('');
   const [isFocused, setIsFocused] = useState(false);
@@ -113,6 +123,26 @@ export function HomeView({
       triggerShake();
     }
   }, [error]);
+
+  // Press `/` anywhere outside form controls to focus the URL input
+  useEffect(() => {
+    const handleSlashFocus = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (aboutDialogRef.current?.open) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isTyping) return;
+      e.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleSlashFocus);
+    return () => window.removeEventListener('keydown', handleSlashFocus);
+  }, []);
 
   // Fallback light-dismiss for browsers without <dialog closedby="any">
   useEffect(() => {
@@ -161,6 +191,8 @@ export function HomeView({
     }
     if (cachedMatch) {
       onSelectRecentArticle(cachedMatch);
+    } else if (!isOnline) {
+      triggerShake();
     } else {
       onSubmit(trimmedUrl);
     }
@@ -177,7 +209,7 @@ export function HomeView({
     );
     if (sampleCached) {
       onSelectRecentArticle(sampleCached);
-    } else {
+    } else if (isOnline) {
       onSubmit(sampleUrl);
     }
   };
@@ -338,6 +370,19 @@ export function HomeView({
             Paste any article link to strip away ads, popups, and sidebars. Delivered in calm editorial typography and cached offline automatically.
           </motion.p>
 
+          {/* Offline Mode Notice */}
+          {!isOnline && (
+            <div
+              role="status"
+              className="mb-5 inline-flex items-center gap-2 rounded-full border border-[color:var(--status-warn-border)] bg-[color:var(--status-warn-bg)] px-4 py-1.5 text-xs text-ink-secondary"
+            >
+              <WifiOff size={14} strokeWidth={1.5} style={{ color: 'var(--status-warn)' }} />
+              <span>
+                Offline mode — saved library articles are readable; new URL extraction requires a connection
+              </span>
+            </div>
+          )}
+
           {/* Command-Style URL Extractor Form */}
           <motion.form
             initial={{ opacity: 0, y: 12 }}
@@ -412,9 +457,9 @@ export function HomeView({
 
                 <button
                   type="submit"
-                  disabled={isLoading || !trimmedUrl}
+                  disabled={isLoading || !trimmedUrl || (!isOnline && !cachedMatch)}
                   className={`h-10 px-4 sm:px-5 rounded-lg text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer ${
-                    isLoading || !trimmedUrl
+                    isLoading || !trimmedUrl || (!isOnline && !cachedMatch)
                       ? 'bg-subtle text-ink-muted pointer-events-none'
                       : 'bg-accent text-accent-contrast hover:bg-accent-hover'
                   }`}
@@ -425,6 +470,11 @@ export function HomeView({
                     <>
                       <BookmarkCheck size={16} strokeWidth={1.5} />
                       <span>Open Cached</span>
+                    </>
+                  ) : !isOnline ? (
+                    <>
+                      <WifiOff size={15} strokeWidth={1.5} />
+                      <span>Offline</span>
                     </>
                   ) : (
                     <>
@@ -622,7 +672,11 @@ export function HomeView({
             onChangeViewMode={onChangeLibraryViewMode}
             onSelectArticle={onSelectRecentArticle}
             onDeleteArticle={onDeleteRecentArticle}
+            onToggleFavorite={onToggleFavoriteRecentArticle}
+            onToggleArchive={onToggleArchiveRecentArticle}
             onClearAll={onClearAllRecent}
+            undoTitle={undoTitle}
+            onUndoDelete={onUndoDelete}
           />
         )}
 
@@ -639,13 +693,25 @@ export function HomeView({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {CURATED_ESSAYS.map((essay, index) => (
-                <button
-                  key={essay.url}
-                  type="button"
-                  onClick={() => handleSampleClick(essay.url)}
-                  className="group flex items-start justify-between gap-4 p-5 rounded-xl bg-surface border border-hairline hover:border-ink-muted/60 transition-colors duration-150 text-left cursor-pointer"
-                >
+              {CURATED_ESSAYS.map((essay, index) => {
+                const isEssayCached = recentArticles.some(
+                  (item) =>
+                    item.url &&
+                    normalizeUrlForCache(item.url) === normalizeUrlForCache(essay.url)
+                );
+                const essayDisabled = !isOnline && !isEssayCached;
+                return (
+                  <button
+                    key={essay.url}
+                    type="button"
+                    disabled={essayDisabled}
+                    onClick={() => handleSampleClick(essay.url)}
+                    className={`group flex items-start justify-between gap-4 p-5 rounded-xl bg-surface border border-hairline transition-colors duration-150 text-left ${
+                      essayDisabled
+                        ? 'opacity-55 cursor-not-allowed'
+                        : 'hover:border-ink-muted/60 cursor-pointer'
+                    }`}
+                  >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 text-xs text-ink-muted mb-2">
                       <span className="font-mono tabular-nums">
@@ -665,8 +731,9 @@ export function HomeView({
                     strokeWidth={1.5}
                     className="text-ink-muted group-hover:text-accent shrink-0 mt-1 transition-colors"
                   />
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           </section>
         )}

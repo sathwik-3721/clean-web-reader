@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+coverage/
+tests/
+.git/
+.github/
+.env*
+*.log
+.DS_Store
+.aistudio/

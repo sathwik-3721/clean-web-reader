@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { Duplex, Readable } from "node:stream";
 import { JSDOM } from "jsdom";
 import createDOMPurify from "dompurify";
@@ -12,9 +15,12 @@ import {
   assertPublicHttpUrl,
   isBlockedOrGateContent,
   isPrivateOrInternalIp,
-  normalizeCacheKey
+  normalizeCacheKey,
+  readHtmlResponseWithGuard
 } from "../server/extractionUtils.ts";
 import {
+  buildDocumentCsp,
+  computeInlineScriptHashes,
   createApp,
   extractArticlePipeline,
   fetchSafeProxyImage,
@@ -23,11 +29,16 @@ import {
 import {
   clearAllSavedArticlesFromDb,
   deleteSavedArticleFromDb,
+  extractPlainTextFromHtml,
   initSavedArticlesStore,
   isValidSavedArticle,
+  restoreSavedArticleInDb,
   saveArticleToDb,
-  saveArticleToStorage
+  saveArticleToStorage,
+  updateArticleFlagsInDb,
+  updateArticleScrollProgress
 } from "../src/utils/storage.ts";
+import { articleToMarkdown, buildMarkdownFilename } from "../src/utils/markdownExport.ts";
 
 const publicLookup = async () => [{ address: "93.184.216.34" }];
 
@@ -800,12 +811,19 @@ async function dispatchExpress(
 
     const res = new http.ServerResponse(req);
     const chunks: Buffer[] = [];
-    (res as any).write = (chunk: any) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    (res as any).write = (chunk: any, encOrCb?: any, cb?: () => void) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const callback = typeof encOrCb === "function" ? encOrCb : cb;
+      if (callback) queueMicrotask(callback);
       return true;
     };
-    (res as any).end = (chunk?: any) => {
-      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    (res as any).end = (chunk?: any, encOrCb?: any, cb?: () => void) => {
+      if (chunk && typeof chunk !== "function") {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const callback =
+        typeof chunk === "function" ? chunk : typeof encOrCb === "function" ? encOrCb : cb;
+      if (callback) queueMicrotask(callback);
       resolve({
         status: res.statusCode,
         headers: res.getHeaders(),
@@ -815,7 +833,12 @@ async function dispatchExpress(
     };
 
     (app as any)(req, res, (err: any) => {
-      if (err) reject(err);
+      if (err) {
+        reject(err);
+      } else if (!res.writableEnded) {
+        res.statusCode = 404;
+        res.end();
+      }
     });
   });
 }
@@ -1014,5 +1037,443 @@ test("Review fixes: deleteSavedArticleFromDb also deletes legacy localStorage fa
     assert.equal(parsed.length, 0);
   } finally {
     (globalThis as any).window = prevWindow;
+  }
+});
+
+test("Enhancements Phase 1: articleToMarkdown and buildMarkdownFilename convert structured article HTML cleanly", () => {
+  assert.equal(buildMarkdownFilename("  Hello: World / Guide?  "), "hello-world-guide.md");
+  assert.equal(buildMarkdownFilename("!!!"), "article.md");
+
+  const parser = new JSDOM("").window.DOMParser as unknown as typeof DOMParser;
+  const md = articleToMarkdown(
+    {
+      title: "Sample Post",
+      author: "Ada Lovelace",
+      image: "",
+      publishedAt: "2026-05-01",
+      url: "https://example.com/posts/sample",
+      wordCount: 42,
+      readingTime: 1,
+      contentHtml: `
+        <h2>Overview</h2>
+        <p>Read <strong>bold</strong>, <em>italic</em>, <code>inline()</code>, and <a href="https://example.com/docs">docs</a>.</p>
+        <blockquote><p>Quoted wisdom</p></blockquote>
+        <ul>
+          <li>First item
+            <ul><li>Nested bullet</li></ul>
+          </li>
+          <li>Second item</li>
+        </ul>
+        <pre><code class="language-ts">const x = 1;</code></pre>
+        <table>
+          <thead><tr><th>Key</th><th>Val</th></tr></thead>
+          <tbody><tr><td>A</td><td>1</td></tr></tbody>
+        </table>
+        <figure>
+          <img src="https://example.com/pic.png" alt="Diagram" />
+          <figcaption>Figure 1</figcaption>
+        </figure>
+      `
+    },
+    parser
+  );
+
+  assert.match(md, /^# Sample Post/);
+  assert.match(md, /\*By Ada Lovelace · 2026-05-01\*/);
+  assert.match(md, /Source: https:\/\/example\.com\/posts\/sample/);
+  assert.match(md, /## Overview/);
+  assert.match(md, /\*\*bold\*\*, \*italic\*, `inline\(\)`, and \[docs\]\(https:\/\/example\.com\/docs\)/);
+  assert.match(md, /> Quoted wisdom/);
+  assert.match(md, /- First item\n  - Nested bullet\n- Second item/);
+  assert.match(md, /```ts\nconst x = 1;\n```/);
+  assert.match(md, /\| Key \| Val \|\n\| --- \| --- \|\n\| A \| 1 \|/);
+  assert.match(md, /!\[Diagram\]\(https:\/\/example\.com\/pic\.png\)\n\n\*Figure 1\*/);
+});
+
+test("Enhancements Phase 1: scroll progress updates clamp bounds and deleted articles restore intact", async () => {
+  const storeMap = new Map<string, any>();
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = undefined;
+
+  const mockIdbFactory = {
+    open: () => {
+      const req: any = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => ({ createIndex: () => {} }),
+          close: () => {},
+          transaction: () => {
+            let scheduledComplete = false;
+            const scheduleComplete = () => {
+              if (scheduledComplete) return;
+              scheduledComplete = true;
+              setTimeout(() => tx.oncomplete?.(), 0);
+            };
+            const tx: any = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const r: any = { result: Array.from(storeMap.values()), onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    r.onsuccess?.();
+                    scheduleComplete();
+                  });
+                  return r;
+                },
+                put: (item: any) => {
+                  storeMap.set(item.id, item);
+                  scheduleComplete();
+                },
+                delete: (id: string) => {
+                  storeMap.delete(id);
+                  scheduleComplete();
+                },
+                clear: () => {
+                  storeMap.clear();
+                  scheduleComplete();
+                }
+              })
+            };
+            return tx;
+          }
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    }
+  } as unknown as IDBFactory;
+
+  try {
+    const savedList = await saveArticleToDb(
+      {
+        title: "Scroll & Undo Target",
+        author: "Tester",
+        image: "",
+        publishedAt: "",
+        contentHtml: "<p>Body content</p>",
+        url: "https://example.com/scroll-target",
+        wordCount: 2,
+        readingTime: 1
+      },
+      mockIdbFactory
+    );
+    assert.equal(savedList.length, 1);
+    const originalSavedAt = savedList[0].savedAt;
+
+    const updated = await updateArticleScrollProgress("https://example.com/scroll-target", 63.6, mockIdbFactory);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].lastScrollPercent, 64);
+    assert.equal(updated[0].savedAt, originalSavedAt);
+
+    const clamped = await updateArticleScrollProgress("https://example.com/scroll-target", 145, mockIdbFactory);
+    assert.equal(clamped[0].lastScrollPercent, 100);
+
+    const deletedSnapshot = clamped[0];
+    const afterDelete = await deleteSavedArticleFromDb(deletedSnapshot.id, mockIdbFactory);
+    assert.equal(afterDelete.length, 0);
+
+    const restored = await restoreSavedArticleInDb(deletedSnapshot, mockIdbFactory);
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].id, deletedSnapshot.id);
+    assert.equal(restored[0].savedAt, originalSavedAt);
+    assert.equal(restored[0].lastScrollPercent, 100);
+    assert.equal(isValidSavedArticle(restored[0]), true);
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
+
+test("Enhancements Phase 2: plainText extraction, favorite/archive triage flags, and preservation on re-save", async () => {
+  const plain = extractPlainTextFromHtml(
+    "<h2>Architecture &amp; Latency</h2><script>secret()</script><p>Calm&nbsp;reading &#8212; &quot;fast&quot;</p>"
+  );
+  assert.equal(plain, 'Architecture & Latency Calm reading \u2014 "fast"');
+
+  const storeMap = new Map<string, any>();
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = undefined;
+
+  const mockIdbFactory = {
+    open: () => {
+      const req: any = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => ({ createIndex: () => {} }),
+          close: () => {},
+          transaction: () => {
+            let scheduledComplete = false;
+            const scheduleComplete = () => {
+              if (scheduledComplete) return;
+              scheduledComplete = true;
+              setTimeout(() => tx.oncomplete?.(), 0);
+            };
+            const tx: any = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const r: any = { result: Array.from(storeMap.values()), onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    r.onsuccess?.();
+                    scheduleComplete();
+                  });
+                  return r;
+                },
+                put: (item: any) => {
+                  storeMap.set(item.id, item);
+                  scheduleComplete();
+                },
+                delete: (id: string) => {
+                  storeMap.delete(id);
+                  scheduleComplete();
+                },
+                clear: () => {
+                  storeMap.clear();
+                  scheduleComplete();
+                }
+              })
+            };
+            return tx;
+          }
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    }
+  } as unknown as IDBFactory;
+
+  try {
+    const savedList = await saveArticleToDb(
+      {
+        title: "Offline Triage Article",
+        author: "Tester",
+        image: "",
+        publishedAt: "",
+        contentHtml: "<p>Indexed <strong>body phrase</strong> for offline search.</p>",
+        url: "https://example.com/triage-item",
+        wordCount: 7,
+        readingTime: 1
+      },
+      mockIdbFactory
+    );
+    assert.equal(savedList[0].plainText, "Indexed body phrase for offline search.");
+
+    const originalSavedAt = savedList[0].savedAt;
+    const favorited = await updateArticleFlagsInDb(
+      savedList[0].id,
+      { isFavorite: true },
+      mockIdbFactory
+    );
+    assert.equal(favorited[0].isFavorite, true);
+    assert.equal(favorited[0].savedAt, originalSavedAt);
+
+    const archived = await updateArticleFlagsInDb(
+      favorited[0].id,
+      { isArchived: true },
+      mockIdbFactory
+    );
+    assert.equal(archived[0].isFavorite, true);
+    assert.equal(archived[0].isArchived, true);
+
+    // Refreshing article content keeps favorite & archive triage flags intact
+    const refreshed = await saveArticleToDb(
+      {
+        title: "Offline Triage Article",
+        author: "Tester",
+        image: "",
+        publishedAt: "",
+        contentHtml: "<p>Updated searchable paragraph.</p>",
+        url: "https://example.com/triage-item",
+        wordCount: 3,
+        readingTime: 1
+      },
+      mockIdbFactory
+    );
+    assert.equal(refreshed[0].isFavorite, true);
+    assert.equal(refreshed[0].isArchived, true);
+    assert.equal(refreshed[0].plainText, "Updated searchable paragraph.");
+    assert.equal(isValidSavedArticle(refreshed[0]), true);
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
+
+test("Enhancements Phase 3: Stage B stream guard destroys non-HTML streams before buffering and enforces 5 MB cap", async () => {
+  const seenUrls: string[] = [];
+  let nonHtmlDestroyed = false;
+  let nonHtmlReadCalled = false;
+
+  const nonHtmlStream = new Readable({
+    read() {
+      nonHtmlReadCalled = true;
+      this.push(Buffer.from("%PDF-1.7 binary payload"));
+      this.push(null);
+    },
+    destroy(err, cb) {
+      nonHtmlDestroyed = true;
+      cb(err);
+    }
+  });
+
+  const pdfResult = await extractArticlePipeline("https://example.com/report.pdf", {
+    lookupFn: publicLookup,
+    httpGet: async (url, config) => {
+      seenUrls.push(url);
+      assert.equal(config?.responseType, "stream");
+      return {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+        data: nonHtmlStream
+      };
+    }
+  });
+
+  assert.equal(pdfResult.ok, false);
+  if (!pdfResult.ok) {
+    assert.equal(pdfResult.error.status, 415);
+  }
+  assert.equal(nonHtmlDestroyed, true);
+  assert.equal(nonHtmlReadCalled, false);
+  assert.deepEqual(seenUrls, ["https://example.com/report.pdf"]);
+
+  // Oversized chunked HTML stream (> 5 MB) is destroyed mid-stream and returns 413
+  let oversizedDestroyed = false;
+  let pushedChunks = 0;
+  const oneMbChunk = Buffer.alloc(1024 * 1024, "a");
+  const oversizedStream = new Readable({
+    read() {
+      if (pushedChunks < 6) {
+        pushedChunks++;
+        this.push(oneMbChunk);
+      } else {
+        this.push(null);
+      }
+    },
+    destroy(err, cb) {
+      oversizedDestroyed = true;
+      cb(err);
+    }
+  });
+
+  const bigResult = await extractArticlePipeline("https://example.com/huge-page", {
+    lookupFn: publicLookup,
+    httpGet: async () => ({
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      data: oversizedStream
+    })
+  });
+
+  assert.equal(bigResult.ok, false);
+  if (!bigResult.ok) {
+    assert.equal(bigResult.error.status, 413);
+  }
+  assert.equal(oversizedDestroyed, true);
+
+  // Valid streamed HTML chunks assemble and parse cleanly
+  const validStream = Readable.from([
+    Buffer.from("<!doctype html><html><head><title>Streamed Essay</title></head><body><article>"),
+    Buffer.from("<h1>Streamed Essay</h1><p>" + "calm ".repeat(60) + "</p></article></body></html>")
+  ]);
+
+  const okStreamResult = await extractArticlePipeline("https://example.com/stream-ok", {
+    lookupFn: publicLookup,
+    httpGet: async () => ({
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      data: validStream
+    })
+  });
+
+  assert.equal(okStreamResult.ok, true);
+  if (okStreamResult.ok) {
+    assert.equal(okStreamResult.article.title, "Streamed Essay");
+    assert.ok(okStreamResult.article.wordCount >= 60);
+  }
+
+  // Content-Length > maxBytes rejects immediately before consuming stream
+  let headerCapDestroyed = false;
+  const headerCapStream = new Readable({
+    read() {
+      this.push("never read");
+      this.push(null);
+    },
+    destroy(err, cb) {
+      headerCapDestroyed = true;
+      cb(err);
+    }
+  });
+  const headerGuard = await readHtmlResponseWithGuard(
+    {
+      status: 200,
+      headers: { "content-type": "text/html", "content-length": "99999999" },
+      data: headerCapStream
+    },
+    5 * 1024 * 1024
+  );
+  assert.equal(headerGuard.ok, false);
+  if (!headerGuard.ok) {
+    assert.equal(headerGuard.error.status, 413);
+  }
+  assert.equal(headerCapDestroyed, true);
+});
+
+test("Enhancements Phase 4: /api/health, security headers, and document CSP hash for index.html", async () => {
+  const realHtml = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  const hashes = computeInlineScriptHashes(realHtml);
+  assert.equal(hashes.length, 1);
+  assert.match(hashes[0], /^'sha256-[A-Za-z0-9+/=]+'$/);
+
+  const csp = buildDocumentCsp(hashes);
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.ok(csp.includes(hashes[0]));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rip-phase4-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "index.html"), realHtml, "utf8");
+    fs.writeFileSync(path.join(tmpDir, "app.js"), "console.log('ok');", "utf8");
+
+    const app = createApp({ staticDir: tmpDir });
+
+    const health = await dispatchExpress(app, "GET", "/api/health");
+    assert.equal(health.status, 200);
+    assert.deepEqual(JSON.parse(health.bodyText), { ok: true });
+    assert.equal(health.headers["x-content-type-options"], "nosniff");
+    assert.equal(health.headers["x-frame-options"], "DENY");
+    assert.equal(health.headers["referrer-policy"], "no-referrer");
+    assert.equal(health.headers["x-powered-by"], undefined);
+
+    const apiMissing = await dispatchExpress(app, "GET", "/api/does-not-exist");
+    assert.equal(apiMissing.status, 404);
+
+    const rootPage = await dispatchExpress(app, "GET", "/");
+    assert.equal(rootPage.status, 200);
+    assert.equal(rootPage.headers["x-content-type-options"], "nosniff");
+    assert.equal(rootPage.headers["x-frame-options"], "DENY");
+    assert.equal(rootPage.headers["content-security-policy"], csp);
+
+    const spaRoute = await dispatchExpress(app, "GET", "/reader/preview");
+    assert.equal(spaRoute.status, 200);
+    assert.equal(spaRoute.headers["content-security-policy"], csp);
+
+    const jsAsset = await dispatchExpress(app, "GET", "/app.js");
+    assert.equal(jsAsset.status, 200);
+    assert.equal(jsAsset.headers["x-content-type-options"], "nosniff");
+    assert.equal(jsAsset.headers["content-security-policy"], undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

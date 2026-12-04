@@ -7,8 +7,18 @@ import {
   ArrowUpRight,
   X,
   BookOpen,
+  Star,
+  Archive,
+  ArchiveRestore,
+  ArrowUpDown,
 } from 'lucide-react';
-import { LibraryViewMode, SavedArticle } from '../types';
+import {
+  LibraryFilterTab,
+  LibrarySortOption,
+  LibraryViewMode,
+  SavedArticle,
+} from '../types';
+import { extractPlainTextFromHtml } from '../utils/storage';
 
 interface SavedLibraryProps {
   articles: SavedArticle[];
@@ -16,7 +26,11 @@ interface SavedLibraryProps {
   onChangeViewMode: (mode: LibraryViewMode) => void;
   onSelectArticle: (article: SavedArticle) => void;
   onDeleteArticle: (id: string, e: React.MouseEvent) => void;
+  onToggleFavorite: (id: string, e: React.MouseEvent) => void;
+  onToggleArchive: (id: string, e: React.MouseEvent) => void;
   onClearAll: () => void;
+  undoTitle?: string | null;
+  onUndoDelete?: () => void;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -54,18 +68,46 @@ export function SavedLibrary({
   onChangeViewMode,
   onSelectArticle,
   onDeleteArticle,
+  onToggleFavorite,
+  onToggleArchive,
   onClearAll,
+  undoTitle,
+  onUndoDelete,
 }: SavedLibraryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSource, setSelectedSource] = useState<string>('all');
+  const [filterTab, setFilterTab] = useState<LibraryFilterTab>('queue');
+  const [sortBy, setSortBy] = useState<LibrarySortOption>('newest');
   const [confirmClear, setConfirmClear] = useState(false);
   const [proxiedImages, setProxiedImages] = useState<Record<string, boolean>>({});
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
-  // Build unique list of publications for source filtering
+  const collectionCounts = useMemo(() => {
+    let queue = 0;
+    let favorites = 0;
+    let archived = 0;
+    articles.forEach((item) => {
+      if (item.isFavorite) favorites++;
+      if (item.isArchived) archived++;
+      else queue++;
+    });
+    return { queue, favorites, archived };
+  }, [articles]);
+
+  const tabArticles = useMemo(() => {
+    if (filterTab === 'favorites') {
+      return articles.filter((item) => Boolean(item.isFavorite));
+    }
+    if (filterTab === 'archived') {
+      return articles.filter((item) => Boolean(item.isArchived));
+    }
+    return articles.filter((item) => !item.isArchived);
+  }, [articles, filterTab]);
+
+  // Build unique list of publications for source filtering within active collection tab
   const uniqueSources = useMemo(() => {
     const counts = new Map<string, number>();
-    articles.forEach((item) => {
+    tabArticles.forEach((item) => {
       const source = extractSourceLabel(item);
       counts.set(source, (counts.get(source) || 0) + 1);
     });
@@ -73,7 +115,7 @@ export function SavedLibrary({
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([name]) => name);
-  }, [articles]);
+  }, [tabArticles]);
 
   // Reset source filter if the selected source was removed
   const activeSource =
@@ -83,20 +125,36 @@ export function SavedLibrary({
 
   const filteredArticles = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return articles.filter((item) => {
+    const matched = tabArticles.filter((item) => {
       const source = extractSourceLabel(item);
       if (activeSource !== 'all' && source !== activeSource) {
         return false;
       }
       if (!q) return true;
+      const bodyText = item.plainText ?? extractPlainTextFromHtml(item.contentHtml);
       return (
         item.title.toLowerCase().includes(q) ||
         (item.author && item.author.toLowerCase().includes(q)) ||
         source.toLowerCase().includes(q) ||
-        (item.url && item.url.toLowerCase().includes(q))
+        (item.url && item.url.toLowerCase().includes(q)) ||
+        bodyText.toLowerCase().includes(q)
       );
     });
-  }, [articles, searchQuery, activeSource]);
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'shortest') {
+        const timeA = a.readingTime ?? Number.MAX_SAFE_INTEGER;
+        const timeB = b.readingTime ?? Number.MAX_SAFE_INTEGER;
+        if (timeA !== timeB) return timeA - timeB;
+        const wordsA = a.wordCount ?? Number.MAX_SAFE_INTEGER;
+        const wordsB = b.wordCount ?? Number.MAX_SAFE_INTEGER;
+        if (wordsA !== wordsB) return wordsA - wordsB;
+      } else if (sortBy === 'title') {
+        return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+      }
+      return (b.savedAt || 0) - (a.savedAt || 0);
+    });
+  }, [tabArticles, searchQuery, activeSource, sortBy]);
 
   const handleImageError = (id: string, imageUrl: string) => {
     if (!proxiedImages[id] && imageUrl && !imageUrl.includes('/api/proxy-image')) {
@@ -124,6 +182,20 @@ export function SavedLibrary({
             Every article you extract is automatically saved locally so you can revisit and search it instantaneously without re-fetching.
           </p>
         </div>
+        {undoTitle && onUndoDelete && (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-hairline bg-surface px-4 py-3 text-xs">
+            <span className="text-ink-secondary truncate">
+              Removed <strong className="font-medium text-ink">{undoTitle}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={onUndoDelete}
+              className="font-medium text-accent hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Undo
+            </button>
+          </div>
+        )}
       </section>
     );
   }
@@ -158,7 +230,7 @@ export function SavedLibrary({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search library"
+              placeholder="Search titles & full text"
               aria-label="Search saved articles"
               className="w-full h-9 pl-8 pr-7 text-xs rounded-lg bg-surface border border-hairline text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none transition-colors"
             />
@@ -172,6 +244,25 @@ export function SavedLibrary({
                 <X size={14} strokeWidth={1.5} />
               </button>
             )}
+          </div>
+
+          {/* Sort Selector */}
+          <div className="relative inline-flex items-center">
+            <ArrowUpDown
+              size={13}
+              strokeWidth={1.5}
+              className="absolute left-2.5 text-ink-muted pointer-events-none"
+            />
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as LibrarySortOption)}
+              aria-label="Sort saved articles"
+              className="h-9 pl-7 pr-6 text-xs font-medium rounded-lg bg-surface border border-hairline text-ink focus:border-accent focus:outline-none transition-colors cursor-pointer appearance-none"
+            >
+              <option value="newest">Newest</option>
+              <option value="shortest">Shortest read</option>
+              <option value="title">Title A–Z</option>
+            </select>
           </div>
 
           {/* Grid / List Segmented Toggle */}
@@ -248,6 +339,46 @@ export function SavedLibrary({
         </div>
       </div>
 
+      {/* Library Collection Triage Tabs: Queue / Favorites / Archived */}
+      <div
+        role="tablist"
+        aria-label="Library collections"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1 mb-3"
+      >
+        {(
+          [
+            { id: 'queue', label: 'Queue', count: collectionCounts.queue },
+            { id: 'favorites', label: 'Favorites', count: collectionCounts.favorites },
+            { id: 'archived', label: 'Archived', count: collectionCounts.archived },
+          ] as const
+        ).map((tab) => {
+          const active = filterTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setFilterTab(tab.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${
+                active
+                  ? 'bg-accent text-accent-contrast'
+                  : 'bg-subtle text-ink-secondary hover:text-ink'
+              }`}
+            >
+              <span>{tab.label}</span>
+              <span
+                className={`tabular-nums text-[11px] ${
+                  active ? 'text-accent-contrast/80' : 'text-ink-muted'
+                }`}
+              >
+                {tab.count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Interactive Publication Source Filter Tabs */}
       {uniqueSources.length > 1 && (
         <div
@@ -293,19 +424,30 @@ export function SavedLibrary({
       {/* Filtered Empty State */}
       {filteredArticles.length === 0 ? (
         <div className="rounded-xl border border-hairline bg-surface px-6 py-10 text-center">
-          <p className="text-sm font-medium text-ink mb-1">No matching articles found</p>
+          <p className="text-sm font-medium text-ink mb-1">
+            {filterTab === 'favorites' && !searchQuery && activeSource === 'all'
+              ? 'No favorited articles yet'
+              : filterTab === 'archived' && !searchQuery && activeSource === 'all'
+              ? 'No archived articles'
+              : 'No matching articles found'}
+          </p>
           <p className="text-xs text-ink-secondary mb-4">
-            Try another keyword or clear your source filter.
+            {filterTab === 'favorites' && !searchQuery && activeSource === 'all'
+              ? 'Star any saved article card to keep quick access here.'
+              : filterTab === 'archived' && !searchQuery && activeSource === 'all'
+              ? 'Archived articles move out of your main queue while remaining searchable offline.'
+              : 'Try another keyword or clear your active filters.'}
           </p>
           <button
             type="button"
             onClick={() => {
               setSearchQuery('');
               setSelectedSource('all');
+              setFilterTab('queue');
             }}
             className="px-4 py-2 rounded-lg text-xs font-medium bg-subtle text-ink hover:bg-hairline transition-colors cursor-pointer"
           >
-            Reset filters
+            {filterTab === 'queue' ? 'Reset filters' : 'Back to Queue'}
           </button>
         </div>
       ) : viewMode === 'grid' ? (
@@ -378,9 +520,48 @@ export function SavedLibrary({
                     {item.readingTime && <span>{item.readingTime} min read</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
+                    {typeof item.lastScrollPercent === 'number' &&
+                      item.lastScrollPercent > 2 &&
+                      item.lastScrollPercent < 98 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-accent">{item.lastScrollPercent}% read</span>
+                        </>
+                      )}
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => onToggleFavorite(item.id, e)}
+                      aria-label={item.isFavorite ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
+                      aria-pressed={Boolean(item.isFavorite)}
+                      title={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                      className={`p-1.5 rounded-md transition-[opacity,color,background-color] hover:bg-subtle cursor-pointer ${
+                        item.isFavorite
+                          ? 'text-accent opacity-100'
+                          : 'text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-accent'
+                      }`}
+                    >
+                      <Star
+                        size={14}
+                        strokeWidth={1.5}
+                        fill={item.isFavorite ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => onToggleArchive(item.id, e)}
+                      aria-label={item.isArchived ? `Unarchive ${item.title}` : `Archive ${item.title}`}
+                      title={item.isArchived ? 'Move back to queue' : 'Archive article'}
+                      className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-ink hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
+                    >
+                      {item.isArchived ? (
+                        <ArchiveRestore size={14} strokeWidth={1.5} />
+                      ) : (
+                        <Archive size={14} strokeWidth={1.5} />
+                      )}
+                    </button>
                     <button
                       type="button"
                       onClick={(e) => onDeleteArticle(item.id, e)}
@@ -440,10 +621,49 @@ export function SavedLibrary({
 
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="hidden sm:flex items-center gap-2 text-xs text-ink-muted tabular-nums">
+                    {typeof item.lastScrollPercent === 'number' &&
+                      item.lastScrollPercent > 2 &&
+                      item.lastScrollPercent < 98 && (
+                        <>
+                          <span className="text-accent">{item.lastScrollPercent}% read</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                     {item.readingTime && <span>{item.readingTime} min</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
                   </div>
+                  <button
+                    type="button"
+                    onClick={(e) => onToggleFavorite(item.id, e)}
+                    aria-label={item.isFavorite ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
+                    aria-pressed={Boolean(item.isFavorite)}
+                    title={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                    className={`p-1.5 rounded-md transition-[opacity,color,background-color] hover:bg-subtle cursor-pointer ${
+                      item.isFavorite
+                        ? 'text-accent opacity-100'
+                        : 'text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-accent'
+                    }`}
+                  >
+                    <Star
+                      size={14}
+                      strokeWidth={1.5}
+                      fill={item.isFavorite ? 'currentColor' : 'none'}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => onToggleArchive(item.id, e)}
+                    aria-label={item.isArchived ? `Unarchive ${item.title}` : `Archive ${item.title}`}
+                    title={item.isArchived ? 'Move back to queue' : 'Archive article'}
+                    className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-ink hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
+                  >
+                    {item.isArchived ? (
+                      <ArchiveRestore size={14} strokeWidth={1.5} />
+                    ) : (
+                      <Archive size={14} strokeWidth={1.5} />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => onDeleteArticle(item.id, e)}
@@ -462,6 +682,24 @@ export function SavedLibrary({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {undoTitle && onUndoDelete && (
+        <div
+          style={{ boxShadow: 'var(--shadow-popover)' }}
+          className="fixed bottom-5 right-5 z-50 max-w-sm flex items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3 text-xs"
+        >
+          <span className="text-ink-secondary truncate">
+            Removed <strong className="font-medium text-ink">{undoTitle}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={onUndoDelete}
+            className="font-medium text-accent hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Undo
+          </button>
         </div>
       )}
     </section>

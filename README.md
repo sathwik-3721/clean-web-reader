@@ -9,12 +9,13 @@ A distraction-free web reader that fetches article URLs, strips away ads, popups
   - **Universal Parsing**: HTML extraction powered by **Mozilla Readability** (`@mozilla/readability` + `jsdom`) with a **Cheerio** semantic fallback.
   - **Resilient Fallbacks**: Automatically falls back to **Jina Reader** (`r.jina.ai`) and the **Internet Archive** (`web.archive.org`) when direct fetches hit anti-bot gates or client-rendered SPAs.
   - **Image Proxy (`GET /api/proxy-image`)**: Streams hotlink-protected or cross-origin images with automatic fallback handling.
+  - **Health Probe (`GET /api/health`)**: Returns `{ ok: true }` for container and load-balancer readiness checks.
 - **Calm Editorial Reading View**
   - **Themes**: **Light**, **Paper**, and **Dark** color palettes persisted to `localStorage`.
   - **Typography & Layout**: Switch between **Serif** (`Source Serif 4`), **Sans** (`Plus Jakarta Sans`), and **Mono** (`JetBrains Mono`) presets, and adjust font size (`14–26px`), line width (`Compact`, `Standard`, `Wide`), and line spacing (`Tight`, `Balanced`, `Relaxed`).
-  - **Reader Utilities**: Auto-generated Table of Contents, scroll progress bar, **Focus Mode** (`F` to toggle, `Esc` to exit), Copy Clean Text, Share, and print-ready styles.
-- **Local-First Offline Library**
-  - Automatically stores extracted articles locally in **IndexedDB** (with automatic `localStorage` fallback/migration) for instant reopening, keyword search, source filtering, and grid/list layouts.
+  - **Reader Utilities**: Auto-generated Table of Contents (`T` to toggle), scroll progress tracking & resume-scroll, **Focus Mode** (`F` to toggle, `Esc` to exit), Copy Clean Text, **Download Markdown (`.md`)**, Share, and print-ready styles.
+- **Local-First Offline Library & PWA**
+  - Automatically stores extracted articles locally in **IndexedDB** (with automatic `localStorage` fallback/migration), full-text offline search, **Newest / Shortest read / Title** sorting, **Queue / Favorites / Archived** triage, single-article delete **Undo**, `?url=` deep-link loading, and Service Worker app-shell caching.
 
 ## Tech Stack
 
@@ -45,9 +46,18 @@ A distraction-free web reader that fetches article URLs, strips away ads, popups
 | :--- | :--- |
 | `npm run dev` | Run the Express + Vite development server via `tsx server.ts` |
 | `npm run lint` | Run TypeScript type-checking (`tsc --noEmit`) |
+| `npm test` | Run the automated backend & utility test suite (`tsx --test tests/*.test.ts`) |
+| `npm run clean` | Remove build outputs (`dist/` and `dist-server/`) |
 | `npm run build` | Build the Vite client bundle (`dist/`) and server bundle (`dist-server/server.cjs`) |
 | `npm start` | Run the production server (`node dist-server/server.cjs --prod`) |
 | `npm run preview` | Preview the Vite production build |
+
+## Docker Deployment
+
+```sh
+docker build -t read-in-peace .
+docker run -d -p 3000:3000 --name read-in-peace read-in-peace
+```
 
 ## Environment Variables
 
