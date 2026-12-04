@@ -576,9 +576,9 @@ export function SavedLibrary({
                 </div>
 
                 {/* Footer Row */}
-                <div className="px-5 py-3 border-t border-hairline/70 flex items-center justify-between gap-2 text-xs text-ink-muted">
-                  <div className="flex items-center gap-2 tabular-nums truncate">
-                    {item.readingTime && <span>{item.readingTime} min read</span>}
+                <div className="px-5 py-3 border-t border-hairline/70 flex items-center justify-between gap-3 text-xs text-ink-muted">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 flex-1 tabular-nums leading-relaxed">
+                    {item.readingTime && <span>{item.readingTime} min</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
                     {typeof item.lastScrollPercent === 'number' &&
@@ -586,7 +586,7 @@ export function SavedLibrary({
                       item.lastScrollPercent < 98 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-accent">{item.lastScrollPercent}% read</span>
+                          <span className="text-accent whitespace-nowrap">{item.lastScrollPercent}% read</span>
                         </>
                       )}
                   </div>
