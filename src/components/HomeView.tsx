@@ -11,7 +11,7 @@ import {
   AlertCircle,
   X,
   ClipboardPaste,
-  Zap,
+  BookmarkCheck,
   ArrowUpRight,
   Link as LinkIcon,
 } from 'lucide-react';
@@ -23,12 +23,12 @@ import {
   ReaderPreferences,
   SavedArticle,
 } from '../types';
-import { RecentArticles } from './RecentArticles';
+import { SavedLibrary } from './SavedLibrary';
 import { normalizeUrlForCache } from '../utils/storage';
 import { ReadInPeaceLogo } from './ReadInPeaceLogo';
 import { AppearancePopover } from './AppearancePopover';
 
-interface URLInputProps {
+interface HomeViewProps {
   onSubmit: (url: string) => void;
   isLoading: boolean;
   loadingStage: LoadingStageInfo | null;
@@ -71,7 +71,7 @@ const CURATED_ESSAYS = [
   },
 ];
 
-export function URLInput({
+export function HomeView({
   onSubmit,
   isLoading,
   loadingStage,
@@ -85,15 +85,13 @@ export function URLInput({
   onUpdatePreferences,
   libraryViewMode,
   onChangeLibraryViewMode,
-}: URLInputProps) {
+}: HomeViewProps) {
   const [url, setUrl] = useState('');
   const [isFocused, setIsFocused] = useState(false);
   const [isShaking, setIsShaking] = useState(false);
-  const [isLogoPulsing, setIsLogoPulsing] = useState(false);
-  const [isBrandInfoOpen, setIsBrandInfoOpen] = useState(false);
   const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const brandInfoRef = useRef<HTMLDivElement>(null);
+  const aboutDialogRef = useRef<HTMLDialogElement>(null);
 
   const trimmedUrl = url.trim();
   const cachedMatch = trimmedUrl
@@ -116,30 +114,41 @@ export function URLInput({
     }
   }, [error]);
 
+  // Fallback light-dismiss for browsers without <dialog closedby="any">
   useEffect(() => {
-    if (!isBrandInfoOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (brandInfoRef.current && !brandInfoRef.current.contains(e.target as Node)) {
-        setIsBrandInfoOpen(false);
+    const dialog = aboutDialogRef.current;
+    if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return;
+
+    const isOutside = (e: PointerEvent) => {
+      const rect = dialog.getBoundingClientRect();
+      return (
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      );
+    };
+
+    let pressedOutside = false;
+    const handlePointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const handlePointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) {
+        dialog.close();
       }
     };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsBrandInfoOpen(false);
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isBrandInfoOpen]);
 
-  const handleHeroLogoClick = () => {
-    setIsLogoPulsing(false);
-    requestAnimationFrame(() => {
-      setIsLogoPulsing(true);
-    });
-    setIsBrandInfoOpen((prev) => !prev);
+    dialog.addEventListener('pointerdown', handlePointerDown);
+    dialog.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      dialog.removeEventListener('pointerdown', handlePointerDown);
+      dialog.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, []);
+
+  const openAboutDialog = () => {
+    aboutDialogRef.current?.showModal();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -194,7 +203,7 @@ export function URLInput({
   };
 
   const getErrorIcon = (type: AppError['type']) => {
-    const iconProps = { size: 18, strokeWidth: 1.75, className: 'shrink-0' };
+    const iconProps = { size: 16, strokeWidth: 1.5, className: 'shrink-0' };
     switch (type) {
       case 'invalid_url':
         return <Link2Off {...iconProps} />;
@@ -282,6 +291,13 @@ export function URLInput({
             >
               Curated
             </a>
+            <button
+              type="button"
+              onClick={openAboutDialog}
+              className="hover:text-ink transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              About
+            </button>
           </nav>
 
           {/* Zone 3: Single theme action */}
@@ -299,71 +315,16 @@ export function URLInput({
       <main id="extract" className="flex-1 w-full max-w-5xl mx-auto px-6 pt-14 pb-20 sm:pt-20 sm:pb-24">
         {/* HERO & URL EXTRACTOR */}
         <section className="max-w-3xl mx-auto text-center mb-16 sm:mb-20">
-          <div
-            ref={brandInfoRef}
-            className="relative flex justify-center mb-6"
-          >
-            <ReadInPeaceLogo
-              size={52}
-              variant="boxed"
-              animateEntrance
-              isPulsing={isLogoPulsing}
-              onPulseEnd={() => setIsLogoPulsing(false)}
-              onMarkClick={handleHeroLogoClick}
-              ariaExpanded={isBrandInfoOpen}
-            />
-
-            <AnimatePresence>
-              {isBrandInfoOpen && (
-                <motion.div
-                  role="dialog"
-                  aria-label="Brand Info"
-                  initial={{ opacity: 0, y: 6, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 4, scale: 0.98 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                  style={{ boxShadow: 'var(--shadow-popover)' }}
-                  className="absolute top-full mt-3 z-50 w-80 sm:w-96 rounded-xl bg-surface border border-hairline p-5 text-left"
-                >
-                  <div className="flex items-start justify-between gap-3 mb-2.5">
-                    <div>
-                      <span className="block text-[11px] font-medium text-accent mb-0.5">
-                        Brand Info
-                      </span>
-                      <h2 className="font-heading text-base font-semibold text-ink">
-                        Read in Peace
-                      </h2>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsBrandInfoOpen(false)}
-                      aria-label="Close brand info"
-                      className="p-1 rounded-md text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-                    >
-                      <X size={15} />
-                    </button>
-                  </div>
-                  <p className="text-xs sm:text-[13px] text-ink-secondary leading-relaxed mb-3">
-                    Our mission is to restore calm, focused reading across the open web. Read in Peace strips away intrusive ads, popups, and clutter so long-form writing can be experienced with editorial typography, tailored themes, and private offline access.
-                  </p>
-                  <div className="pt-2.5 border-t border-hairline flex items-center gap-2 text-[11px] text-ink-muted">
-                    <span>Zero clutter</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Editorial typography</span>
-                    <span aria-hidden="true">·</span>
-                    <span>Local-first offline shelf</span>
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
+          <div className="flex justify-center mb-6">
+            <ReadInPeaceLogo size={52} variant="boxed" animateEntrance />
           </div>
 
           <motion.h1
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.45, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
             style={{ textWrap: 'balance' }}
-            className="font-heading text-4xl sm:text-5xl md:text-[56px] font-semibold tracking-tight leading-[1.1] text-ink mb-4"
+            className="font-heading text-4xl sm:text-5xl md:text-[56px] font-medium tracking-tight leading-[1.1] text-ink mb-4"
           >
             Read the web without the noise.
           </motion.h1>
@@ -371,7 +332,7 @@ export function URLInput({
           <motion.p
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.45, delay: 0.1, ease: [0.22, 1, 0.36, 1] }}
             className="text-base sm:text-lg text-ink-secondary max-w-xl mx-auto leading-relaxed mb-8"
           >
             Paste any article link to strip away ads, popups, and sidebars. Delivered in calm editorial typography and cached offline automatically.
@@ -381,7 +342,7 @@ export function URLInput({
           <motion.form
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.45, delay: 0.15, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.45, delay: 0.15, ease: [0.22, 1, 0.36, 1] }}
             onSubmit={handleSubmit}
             noValidate
             className="w-full text-left"
@@ -389,7 +350,7 @@ export function URLInput({
             <div
               onAnimationEnd={() => setIsShaking(false)}
               style={{ boxShadow: isFocused ? 'var(--shadow-popover)' : 'var(--shadow-subtle)' }}
-              className={`relative flex items-center rounded-xl bg-surface border transition-all duration-150 ${
+              className={`relative flex items-center rounded-2xl bg-surface border transition-[border-color,box-shadow] duration-150 ${
                 isShaking ? 'animate-url-shake' : ''
               } ${
                 error && !isFocused
@@ -401,6 +362,7 @@ export function URLInput({
             >
               <LinkIcon
                 size={16}
+                strokeWidth={1.5}
                 className="ml-4 text-ink-muted shrink-0 hidden sm:block"
                 aria-hidden="true"
               />
@@ -409,7 +371,7 @@ export function URLInput({
                 type="text"
                 required
                 aria-invalid={Boolean(error)}
-                placeholder="https://paulgraham.com/greatwork.html"
+                placeholder="Paste an article link"
                 aria-label="Article URL"
                 value={url}
                 onChange={(e) => {
@@ -419,11 +381,11 @@ export function URLInput({
                 onFocus={() => setIsFocused(true)}
                 onBlur={() => setIsFocused(false)}
                 disabled={isLoading}
-                className="w-full h-14 pl-4 sm:pl-3 pr-2 text-sm sm:text-[15px] bg-transparent text-ink placeholder:text-ink-muted/75 focus:outline-hidden font-sans"
+                className="w-full h-14 pl-4 sm:pl-3 pr-2 text-sm sm:text-base bg-transparent text-ink placeholder:text-ink-muted/75 focus:outline-hidden font-sans"
               />
 
               {/* Clear or Paste affordance */}
-              <div className="flex items-center gap-1.5 pr-2 shrink-0">
+              <div className="flex items-center gap-2 pr-2 shrink-0">
                 {url && !isLoading ? (
                   <button
                     type="button"
@@ -434,16 +396,16 @@ export function URLInput({
                     aria-label="Clear URL"
                     className="p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
                   >
-                    <X size={15} />
+                    <X size={16} strokeWidth={1.5} />
                   </button>
                 ) : !isLoading ? (
                   <button
                     type="button"
                     onClick={handlePasteFromClipboard}
                     title="Paste link from clipboard"
-                    className="h-9 px-2.5 inline-flex items-center gap-1.5 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+                    className="h-9 px-3 inline-flex items-center gap-2 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
                   >
-                    <ClipboardPaste size={14} />
+                    <ClipboardPaste size={14} strokeWidth={1.5} />
                     <span className="hidden sm:inline">Paste</span>
                   </button>
                 ) : null}
@@ -461,13 +423,13 @@ export function URLInput({
                     <span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                   ) : cachedMatch ? (
                     <>
-                      <Zap size={15} />
+                      <BookmarkCheck size={16} strokeWidth={1.5} />
                       <span>Open Cached</span>
                     </>
                   ) : (
                     <>
                       <span>Extract</span>
-                      <ArrowRight size={15} strokeWidth={2} />
+                      <ArrowRight size={16} strokeWidth={1.5} />
                     </>
                   )}
                 </button>
@@ -475,7 +437,7 @@ export function URLInput({
             </div>
 
             {/* Quiet Unboxed Supported Platforms & Clipboard Hint */}
-            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-ink-muted">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-ink-muted">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span>Works with Substack</span>
                 <span aria-hidden="true">·</span>
@@ -499,11 +461,11 @@ export function URLInput({
                   initial={{ opacity: 0, y: -6 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -6 }}
-                  transition={{ duration: 0.16 }}
-                  className="mt-3 flex items-center justify-between gap-3 px-4 py-2.5 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary"
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
+                  className="mt-3 flex items-center justify-between gap-3 px-4 py-3 rounded-lg bg-surface border border-hairline text-xs text-ink-secondary"
                 >
                   <span className="flex items-center gap-2 truncate">
-                    <Zap size={13} className="text-accent shrink-0" />
+                    <BookmarkCheck size={14} strokeWidth={1.5} className="text-accent shrink-0" />
                     <span className="truncate">
                       Already saved offline: <strong className="font-medium text-ink">{cachedMatch.title}</strong>
                     </span>
@@ -527,13 +489,13 @@ export function URLInput({
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.2 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 className="mt-6 rounded-xl bg-surface border border-hairline p-5 text-left"
               >
                 <div className="flex items-center justify-between gap-4 mb-2">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2">
                     <span className="w-4 h-4 border-2 border-accent/25 border-t-accent rounded-full animate-spin shrink-0" />
-                    <span className="text-sm font-semibold text-ink">
+                    <span className="text-sm font-medium text-ink">
                       {loadingStage.label}
                     </span>
                   </div>
@@ -542,7 +504,7 @@ export function URLInput({
                   </span>
                 </div>
 
-                <p className="text-xs sm:text-sm text-ink-secondary mb-3.5 pl-6.5">
+                <p className="text-xs sm:text-sm text-ink-secondary mb-3 pl-6">
                   {loadingStage.description}
                 </p>
 
@@ -553,7 +515,7 @@ export function URLInput({
                     animate={{
                       width: `${(loadingStage.step / loadingStage.totalSteps) * 100}%`,
                     }}
-                    transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+                    transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
                   />
                 </div>
               </motion.div>
@@ -567,7 +529,7 @@ export function URLInput({
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.2 }}
+                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
                 style={{
                   backgroundColor: isSevereError(error.type)
                     ? 'var(--status-danger-bg)'
@@ -582,9 +544,9 @@ export function URLInput({
                   type="button"
                   onClick={onClearError}
                   aria-label="Dismiss error"
-                  className="absolute top-4 right-4 p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-surface/60 transition-colors cursor-pointer"
+                  className="absolute top-4 right-4 p-2 rounded-lg text-ink-muted hover:text-ink hover:bg-surface/60 transition-colors cursor-pointer"
                 >
-                  <X size={16} />
+                  <X size={16} strokeWidth={1.5} />
                 </button>
 
                 <div className="flex items-start gap-3 pr-8">
@@ -618,20 +580,20 @@ export function URLInput({
                         </>
                       )}
                     </div>
-                    <h3 className="font-heading text-base font-semibold text-ink mb-1.5">
+                    <h3 className="font-heading text-base font-medium text-ink mb-2">
                       {error.title}
                     </h3>
                     <p className="text-sm text-ink-secondary leading-relaxed mb-3">
                       {error.message}
                     </p>
                     {error.suggestion && (
-                      <p className="text-xs text-ink-secondary bg-surface/80 border border-hairline rounded-lg px-3.5 py-2.5 mb-3">
-                        <strong className="font-semibold text-ink">Suggestion:</strong>{' '}
+                      <p className="text-xs text-ink-secondary bg-surface/80 border border-hairline rounded-lg px-4 py-3 mb-3">
+                        <strong className="font-medium text-ink">Suggestion:</strong>{' '}
                         {error.suggestion}
                       </p>
                     )}
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs pt-1">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs pt-1">
                       <span className="text-ink-muted">Try a verified essay:</span>
                       {CURATED_ESSAYS.slice(0, 3).map((sample) => (
                         <button
@@ -641,7 +603,7 @@ export function URLInput({
                           className="inline-flex items-center gap-1 font-medium text-accent hover:underline cursor-pointer whitespace-nowrap"
                         >
                           <span>{sample.source}</span>
-                          <ArrowUpRight size={12} />
+                          <ArrowUpRight size={14} strokeWidth={1.5} />
                         </button>
                       ))}
                     </div>
@@ -654,7 +616,7 @@ export function URLInput({
 
         {/* SEARCHABLE SAVED LIBRARY */}
         {!isLoading && (
-          <RecentArticles
+          <SavedLibrary
             articles={recentArticles}
             viewMode={libraryViewMode}
             onChangeViewMode={onChangeLibraryViewMode}
@@ -668,7 +630,7 @@ export function URLInput({
         {!isLoading && (
           <section id="curated" className="w-full pt-12 mt-12 border-t border-hairline">
             <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2 mb-6">
-              <h2 className="font-heading text-2xl font-semibold tracking-tight text-ink">
+              <h2 className="font-heading text-2xl font-medium text-ink">
                 Curated Reading
               </h2>
               <span className="text-xs text-ink-muted">
@@ -685,21 +647,22 @@ export function URLInput({
                   className="group flex items-start justify-between gap-4 p-5 rounded-xl bg-surface border border-hairline hover:border-ink-muted/60 transition-colors duration-150 text-left cursor-pointer"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs text-ink-muted mb-1.5">
+                    <div className="flex items-center gap-2 text-xs text-ink-muted mb-2">
                       <span className="font-mono tabular-nums">
                         {String(index + 1).padStart(2, '0')}.
                       </span>
                       <span className="font-medium text-accent">{essay.source}</span>
                     </div>
-                    <h3 className="font-heading font-semibold text-base text-ink group-hover:text-accent transition-colors mb-1">
+                    <h3 className="font-heading font-medium text-base text-ink group-hover:text-accent transition-colors mb-1">
                       {essay.title}
                     </h3>
-                    <p className="text-xs text-ink-secondary leading-relaxed line-clamp-2">
+                    <p className="text-[13px] text-ink-secondary leading-relaxed line-clamp-2">
                       {essay.summary}
                     </p>
                   </div>
                   <ArrowUpRight
                     size={16}
+                    strokeWidth={1.5}
                     className="text-ink-muted group-hover:text-accent shrink-0 mt-1 transition-colors"
                   />
                 </button>
@@ -718,18 +681,71 @@ export function URLInput({
             <span aria-hidden="true">·</span>
             <span>Distraction-free web reading</span>
           </div>
-          <a
-            href="#extract"
-            onClick={(e) => {
-              e.preventDefault();
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className="hover:text-ink transition-colors"
-          >
-            Back to top
-          </a>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={openAboutDialog}
+              className="hover:text-ink transition-colors cursor-pointer"
+            >
+              About
+            </button>
+            <a
+              href="#extract"
+              onClick={(e) => {
+                e.preventDefault();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="hover:text-ink transition-colors"
+            >
+              Back to top
+            </a>
+          </div>
         </div>
       </footer>
+
+      {/* ABOUT MODAL DIALOG */}
+      <dialog
+        ref={aboutDialogRef}
+        {...({ closedby: 'any' } as React.DialogHTMLAttributes<HTMLDialogElement>)}
+        aria-labelledby="about-dialog-title"
+        style={{ boxShadow: 'var(--shadow-popover)' }}
+        className="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl bg-surface border border-hairline p-6 text-left text-ink"
+      >
+        <div className="flex items-start justify-between gap-4 mb-4">
+          <div className="flex items-center gap-3">
+            <ReadInPeaceLogo size={40} variant="boxed" />
+            <div>
+              <span className="block text-[11px] font-medium text-accent mb-0.5">
+                About
+              </span>
+              <h1 id="about-dialog-title" className="font-heading text-lg font-semibold text-ink leading-tight">
+                Read in Peace
+              </h1>
+            </div>
+          </div>
+          <form method="dialog">
+            <button
+              type="submit"
+              aria-label="Close about dialog"
+              className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </form>
+        </div>
+
+        <p className="text-sm text-ink-secondary leading-relaxed mb-4">
+          Our mission is to restore calm, focused reading across the open web. Read in Peace strips away intrusive ads, popups, and clutter so long-form writing can be experienced with editorial typography, tailored themes, and private offline access.
+        </p>
+
+        <div className="pt-3.5 border-t border-hairline flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-muted">
+          <span>Zero clutter</span>
+          <span aria-hidden="true">·</span>
+          <span>Editorial typography</span>
+          <span aria-hidden="true">·</span>
+          <span>Local-first offline shelf</span>
+        </div>
+      </dialog>
     </div>
   );
 }

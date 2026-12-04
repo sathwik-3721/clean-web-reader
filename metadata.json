@@ -1,8 +1,5 @@
 {
-  "name": "Remix Clean Web Reader - Updated UI",
+  "name": "Read in Peace",
   "description": "A distraction-free web reader that fetches and extracts clean content from articles.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
+  "requestFramePermissions": []
 }

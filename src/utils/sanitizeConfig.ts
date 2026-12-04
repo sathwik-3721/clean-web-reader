@@ -1,0 +1,22 @@
+export const ARTICLE_SANITIZE_CONFIG = {
+  ADD_TAGS: ['figure', 'figcaption', 'picture', 'source', 'img'],
+  FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'select', 'button', 'dialog'],
+  FORBID_ATTR: ['style'],
+  ADD_ATTR: [
+    'target',
+    'rel',
+    'src',
+    'alt',
+    'title',
+    'width',
+    'height',
+    'loading',
+    'referrerpolicy',
+    'srcset',
+    'sizes',
+    'class',
+    'data-original-src',
+    'data-proxy-tried',
+    'decoding',
+  ],
+};

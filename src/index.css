@@ -138,6 +138,22 @@
   }
 }
 
+/* Native modal dialog backdrop and scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background-color: rgba(17, 19, 24, 0.36);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+[data-theme="dark"] dialog::backdrop {
+  background-color: rgba(0, 0, 0, 0.6);
+}
+
 /* Dark mode optical tracking compensation for body copy */
 [data-theme="dark"] .reader-content {
   letter-spacing: 0.01em;
@@ -187,7 +203,7 @@
   animation: url-input-shake 380ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
-/* Graceful fade-in & slide-up entrance and subtle click pulse for the hero logo SVG */
+/* Graceful fade-in & slide-up entrance for the hero logo SVG */
 @keyframes logo-fade-slide-up {
   0% {
     opacity: 0;
@@ -199,27 +215,8 @@
   }
 }
 
-@keyframes logo-scale-pulse {
-  0% {
-    transform: scale(1);
-  }
-  40% {
-    transform: scale(1.1);
-  }
-  75% {
-    transform: scale(0.97);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
 .animate-logo-enter {
-  animation: logo-fade-slide-up 550ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-.animate-logo-pulse {
-  animation: logo-scale-pulse 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: logo-fade-slide-up 550ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* Reduced motion compliance */
@@ -420,7 +417,6 @@
   color: var(--text-muted);
   margin-top: 0.85rem;
   text-align: center;
-  font-style: italic;
   max-width: 85%;
   font-family: var(--font-sans);
   line-height: 1.5;

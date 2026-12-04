@@ -14,7 +14,7 @@ A distraction-free web reader that fetches article URLs, strips away ads, popups
   - **Typography & Layout**: Switch between **Serif** (`Source Serif 4`), **Sans** (`Plus Jakarta Sans`), and **Mono** (`JetBrains Mono`) presets, and adjust font size (`14–26px`), line width (`Compact`, `Standard`, `Wide`), and line spacing (`Tight`, `Balanced`, `Relaxed`).
   - **Reader Utilities**: Auto-generated Table of Contents, scroll progress bar, **Focus Mode** (`F` to toggle, `Esc` to exit), Copy Clean Text, Share, and print-ready styles.
 - **Local-First Offline Library**
-  - Automatically caches up to 25 extracted articles in `localStorage` with instant reopening, keyword search, source filtering, and grid/list layouts.
+  - Automatically stores extracted articles locally in **IndexedDB** (with automatic `localStorage` fallback/migration) for instant reopening, keyword search, source filtering, and grid/list layouts.
 
 ## Tech Stack
 
@@ -45,13 +45,14 @@ A distraction-free web reader that fetches article URLs, strips away ads, popups
 | :--- | :--- |
 | `npm run dev` | Run the Express + Vite development server via `tsx server.ts` |
 | `npm run lint` | Run TypeScript type-checking (`tsc --noEmit`) |
-| `npm run build` | Build the Vite client bundle and bundle `server.ts` into `dist/server.cjs` |
-| `npm start` | Run the production server (`node dist/server.cjs`) |
+| `npm run build` | Build the Vite client bundle (`dist/`) and server bundle (`dist-server/server.cjs`) |
+| `npm start` | Run the production server (`node dist-server/server.cjs --prod`) |
 | `npm run preview` | Preview the Vite production build |
 
 ## Environment Variables
 
 No API keys are required to run the app. Only optional runtime flags are read from `process.env`:
 
-- `NODE_ENV` — Set to `production` to serve the built `dist/` bundle instead of Vite dev middleware ([server.ts](server.ts#L953)).
+- `NODE_ENV` — Set to `production` to serve the built `dist/` bundle instead of Vite dev middleware ([server.ts](server.ts)).
+- `TRUST_PROXY` — Set to `'1'` (or `'true'`) when running behind a reverse proxy so per-IP rate limiting reads the client IP accurately.
 - `DISABLE_HMR` — Set to `'true'` to disable Vite HMR and file watching ([vite.config.ts](vite.config.ts#L17-L19)).

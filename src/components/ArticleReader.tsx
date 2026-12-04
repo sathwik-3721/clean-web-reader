@@ -11,6 +11,7 @@ import {
   Check,
 } from 'lucide-react';
 import { ArticleData, ReaderPreferences, TocHeading } from '../types';
+import { ARTICLE_SANITIZE_CONFIG } from '../utils/sanitizeConfig';
 
 interface ArticleReaderProps {
   article: ArticleData;
@@ -79,38 +80,26 @@ export function ArticleReader({
   const headerRef = useRef<HTMLElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
 
-  // Sanitize HTML and deterministically assign anchor IDs to h1/h2/h3 headings for TOC
+  // Sanitize HTML and deterministically assign anchor IDs to h1/h2/h3 headings in one DOM pass
   const { processedHtml, tocHeadings } = useMemo(() => {
-    const clean = DOMPurify.sanitize(article.contentHtml || '', {
-      ADD_TAGS: ['figure', 'figcaption', 'picture', 'source', 'img', 'iframe'],
-      ADD_ATTR: [
-        'target',
-        'rel',
-        'src',
-        'alt',
-        'title',
-        'width',
-        'height',
-        'loading',
-        'referrerpolicy',
-        'srcset',
-        'sizes',
-        'class',
-        'style',
-        'data-original-src',
-        'data-proxy-tried',
-        'decoding',
-      ],
-    });
+    const rawHtml = article.contentHtml || '';
+    if (!rawHtml) {
+      return { processedHtml: '', tocHeadings: [] as TocHeading[] };
+    }
 
-    if (typeof window === 'undefined' || !clean) {
-      return { processedHtml: clean, tocHeadings: [] as TocHeading[] };
+    if (typeof document === 'undefined') {
+      return {
+        processedHtml: DOMPurify.sanitize(rawHtml, ARTICLE_SANITIZE_CONFIG),
+        tocHeadings: [] as TocHeading[],
+      };
     }
 
     try {
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(clean, 'text/html');
-      const headingEls = doc.body.querySelectorAll('h1, h2, h3');
+      const cleanBody = DOMPurify.sanitize(rawHtml, {
+        ...ARTICLE_SANITIZE_CONFIG,
+        RETURN_DOM: true,
+      }) as HTMLElement;
+      const headingEls = cleanBody.querySelectorAll('h1, h2, h3');
       const extracted: TocHeading[] = [];
 
       headingEls.forEach((el, idx) => {
@@ -124,11 +113,14 @@ export function ArticleReader({
       });
 
       return {
-        processedHtml: doc.body.innerHTML,
+        processedHtml: cleanBody.innerHTML,
         tocHeadings: extracted,
       };
     } catch {
-      return { processedHtml: clean, tocHeadings: [] as TocHeading[] };
+      return {
+        processedHtml: DOMPurify.sanitize(rawHtml, ARTICLE_SANITIZE_CONFIG),
+        tocHeadings: [] as TocHeading[],
+      };
     }
   }, [article.contentHtml]);
 
@@ -472,7 +464,7 @@ export function ArticleReader({
               {/* Balanced Editorial Headline */}
               <h1
                 style={{ textWrap: 'balance' }}
-                className="font-heading text-3xl sm:text-4xl md:text-[44px] font-semibold leading-[1.15] tracking-tight text-ink mb-6"
+                className="font-heading text-3xl sm:text-4xl md:text-[44px] font-medium leading-[1.15] tracking-tight text-ink mb-6"
               >
                 {article.title}
               </h1>
@@ -505,7 +497,7 @@ export function ArticleReader({
             {heroSrc && !heroFailed && (
               <figure className="mb-12 relative overflow-hidden rounded-xl border border-hairline bg-subtle">
                 {isHeroLoading && (
-                  <div className="w-full aspect-[16/9] animate-pulse bg-subtle" />
+                  <div className="w-full aspect-[16/9] bg-subtle" />
                 )}
                 <img
                   ref={heroImgRef}

@@ -80,7 +80,7 @@ export function ReaderToolbar({
   return (
     <header
       style={{ backgroundColor: 'var(--bg-elevated-blur)' }}
-      className={`no-print sticky top-0 z-40 w-full backdrop-blur-md border-b border-hairline transition-all duration-200 ${
+      className={`no-print sticky top-0 z-40 w-full backdrop-blur-md border-b border-hairline transition-[transform,opacity] duration-200 ${
         isFocusMode
           ? '-translate-y-full opacity-0 pointer-events-none'
           : 'translate-y-0 opacity-100'
@@ -96,7 +96,8 @@ export function ReaderToolbar({
             title="Return to saved library"
           >
             <ArrowLeft
-              size={15}
+              size={16}
+              strokeWidth={1.5}
               className="group-hover:-translate-x-0.5 transition-transform shrink-0"
             />
             <ReadInPeaceLogo size={20} variant="mark" />
@@ -161,7 +162,7 @@ export function ReaderToolbar({
                   : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
               }`}
             >
-              <List size={14} strokeWidth={1.75} />
+              <List size={14} strokeWidth={1.5} />
               <span className="hidden lg:inline">Contents</span>
               <span className="text-[11px] font-mono tabular-nums opacity-75">
                 {tocCount}
@@ -184,7 +185,7 @@ export function ReaderToolbar({
                   : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
               }`}
             >
-              <MoreHorizontal size={16} />
+              <MoreHorizontal size={16} strokeWidth={1.5} />
             </button>
 
             {actionsOpen && (
@@ -200,9 +201,9 @@ export function ReaderToolbar({
                     onCopyCleanText();
                     setActionsOpen(false);
                   }}
-                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                  className="w-full px-4 py-2 flex items-center gap-2 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
                 >
-                  <Copy size={14} className="text-ink-secondary shrink-0" />
+                  <Copy size={14} strokeWidth={1.5} className="text-ink-secondary shrink-0" />
                   <span>Copy clean text</span>
                 </button>
 
@@ -213,9 +214,9 @@ export function ReaderToolbar({
                     onShareArticle();
                     setActionsOpen(false);
                   }}
-                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                  className="w-full px-4 py-2 flex items-center gap-2 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
                 >
-                  <Share2 size={14} className="text-ink-secondary shrink-0" />
+                  <Share2 size={14} strokeWidth={1.5} className="text-ink-secondary shrink-0" />
                   <span>{articleUrl ? 'Share article link' : 'Copy title'}</span>
                 </button>
 
@@ -226,13 +227,13 @@ export function ReaderToolbar({
                     setActionsOpen(false);
                     onPrintArticle();
                   }}
-                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                  className="w-full px-4 py-2 flex items-center gap-2 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
                 >
-                  <Printer size={14} className="text-ink-secondary shrink-0" />
+                  <Printer size={14} strokeWidth={1.5} className="text-ink-secondary shrink-0" />
                   <span>Print view</span>
                 </button>
 
-                {isFromCache && onRefresh && (
+                {onRefresh && (
                   <>
                     <div className="my-1 h-px bg-hairline" />
                     <button
@@ -242,9 +243,9 @@ export function ReaderToolbar({
                         setActionsOpen(false);
                         onRefresh();
                       }}
-                      className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                      className="w-full px-4 py-2 flex items-center gap-2 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
                     >
-                      <RotateCw size={14} className="text-ink-secondary shrink-0" />
+                      <RotateCw size={14} strokeWidth={1.5} className="text-ink-secondary shrink-0" />
                       <span>Refresh from web</span>
                     </button>
                   </>
@@ -262,7 +263,7 @@ export function ReaderToolbar({
             title="Focus mode (F)"
             className="inline-flex items-center justify-center h-9 w-9 rounded-lg border border-hairline bg-surface text-ink-secondary hover:text-ink hover:bg-subtle/60 transition-colors shrink-0 cursor-pointer"
           >
-            {isFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            {isFocusMode ? <Minimize2 size={16} strokeWidth={1.5} /> : <Maximize2 size={16} strokeWidth={1.5} />}
           </button>
         </div>
       </div>
