@@ -3,6 +3,8 @@ export type FontPreset = "serif" | "sans" | "mono";
 export type LineWidth = "compact" | "standard" | "wide";
 export type LineSpacing = "tight" | "balanced" | "relaxed";
 export type LibraryViewMode = "grid" | "list";
+export type LibrarySortOption = "newest" | "shortest" | "title";
+export type LibraryFilterTab = "queue" | "favorites" | "archived";
 
 export interface ReaderPreferences {
   theme: ReadingTheme;
@@ -34,6 +36,9 @@ export interface SavedArticle extends ArticleData {
   id: string;
   savedAt: number;
   lastScrollPercent?: number;
+  plainText?: string;
+  isFavorite?: boolean;
+  isArchived?: boolean;
 }
 
 export type ErrorType =

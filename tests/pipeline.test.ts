@@ -23,11 +23,13 @@ import {
 import {
   clearAllSavedArticlesFromDb,
   deleteSavedArticleFromDb,
+  extractPlainTextFromHtml,
   initSavedArticlesStore,
   isValidSavedArticle,
   restoreSavedArticleInDb,
   saveArticleToDb,
   saveArticleToStorage,
+  updateArticleFlagsInDb,
   updateArticleScrollProgress
 } from "../src/utils/storage.ts";
 import { articleToMarkdown, buildMarkdownFilename } from "../src/utils/markdownExport.ts";
@@ -1164,6 +1166,126 @@ test("Enhancements Phase 1: scroll progress updates clamp bounds and deleted art
     assert.equal(restored[0].savedAt, originalSavedAt);
     assert.equal(restored[0].lastScrollPercent, 100);
     assert.equal(isValidSavedArticle(restored[0]), true);
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
+
+test("Enhancements Phase 2: plainText extraction, favorite/archive triage flags, and preservation on re-save", async () => {
+  const plain = extractPlainTextFromHtml(
+    "<h2>Architecture &amp; Latency</h2><script>secret()</script><p>Calm&nbsp;reading &#8212; &quot;fast&quot;</p>"
+  );
+  assert.equal(plain, 'Architecture & Latency Calm reading \u2014 "fast"');
+
+  const storeMap = new Map<string, any>();
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = undefined;
+
+  const mockIdbFactory = {
+    open: () => {
+      const req: any = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => ({ createIndex: () => {} }),
+          close: () => {},
+          transaction: () => {
+            let scheduledComplete = false;
+            const scheduleComplete = () => {
+              if (scheduledComplete) return;
+              scheduledComplete = true;
+              setTimeout(() => tx.oncomplete?.(), 0);
+            };
+            const tx: any = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const r: any = { result: Array.from(storeMap.values()), onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    r.onsuccess?.();
+                    scheduleComplete();
+                  });
+                  return r;
+                },
+                put: (item: any) => {
+                  storeMap.set(item.id, item);
+                  scheduleComplete();
+                },
+                delete: (id: string) => {
+                  storeMap.delete(id);
+                  scheduleComplete();
+                },
+                clear: () => {
+                  storeMap.clear();
+                  scheduleComplete();
+                }
+              })
+            };
+            return tx;
+          }
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    }
+  } as unknown as IDBFactory;
+
+  try {
+    const savedList = await saveArticleToDb(
+      {
+        title: "Offline Triage Article",
+        author: "Tester",
+        image: "",
+        publishedAt: "",
+        contentHtml: "<p>Indexed <strong>body phrase</strong> for offline search.</p>",
+        url: "https://example.com/triage-item",
+        wordCount: 7,
+        readingTime: 1
+      },
+      mockIdbFactory
+    );
+    assert.equal(savedList[0].plainText, "Indexed body phrase for offline search.");
+
+    const originalSavedAt = savedList[0].savedAt;
+    const favorited = await updateArticleFlagsInDb(
+      savedList[0].id,
+      { isFavorite: true },
+      mockIdbFactory
+    );
+    assert.equal(favorited[0].isFavorite, true);
+    assert.equal(favorited[0].savedAt, originalSavedAt);
+
+    const archived = await updateArticleFlagsInDb(
+      favorited[0].id,
+      { isArchived: true },
+      mockIdbFactory
+    );
+    assert.equal(archived[0].isFavorite, true);
+    assert.equal(archived[0].isArchived, true);
+
+    // Refreshing article content keeps favorite & archive triage flags intact
+    const refreshed = await saveArticleToDb(
+      {
+        title: "Offline Triage Article",
+        author: "Tester",
+        image: "",
+        publishedAt: "",
+        contentHtml: "<p>Updated searchable paragraph.</p>",
+        url: "https://example.com/triage-item",
+        wordCount: 3,
+        readingTime: 1
+      },
+      mockIdbFactory
+    );
+    assert.equal(refreshed[0].isFavorite, true);
+    assert.equal(refreshed[0].isArchived, true);
+    assert.equal(refreshed[0].plainText, "Updated searchable paragraph.");
+    assert.equal(isValidSavedArticle(refreshed[0]), true);
   } finally {
     (globalThis as any).window = prevWindow;
   }

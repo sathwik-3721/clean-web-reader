@@ -19,6 +19,7 @@ import {
   deleteSavedArticleFromDb,
   restoreSavedArticleInDb,
   updateArticleScrollProgress,
+  updateArticleFlagsInDb,
   clearAllSavedArticlesFromDb,
   normalizeUrlForCache,
   getReaderPreferences,
@@ -54,6 +55,9 @@ export default function App() {
   const [showCompactTitle, setShowCompactTitle] = useState<boolean>(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [undoItem, setUndoItem] = useState<SavedArticle | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
 
   // Saved articles (migrated & persisted in IndexedDB with synchronous localStorage seed)
   const [savedArticles, setSavedArticles] = useState<SavedArticle[]>(() =>
@@ -66,6 +70,18 @@ export default function App() {
   const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeFetchControllerRef = useRef<AbortController | null>(null);
   const latestScrollRef = useRef<{ key: string; percent: number } | null>(null);
+
+  // Track browser online / offline status
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Sync theme to document root (`data-theme` and `.dark` class) and persist preferences
   useEffect(() => {
@@ -172,6 +188,22 @@ export default function App() {
       if (cachedItem) {
         void saveArticleToDb(cachedItem).then(setSavedArticles);
         openArticleView(cachedItem, true, cachedItem.lastScrollPercent ?? 0);
+        return;
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setIsFromCache(false);
+        setLoadingStage(null);
+        setStatus('error');
+        setAppError({
+          title: "You're currently offline",
+          message:
+            'No internet connection detected. Articles saved in your library remain available offline.',
+          type: 'network_error',
+          suggestion:
+            'Open a saved article from your library below, or reconnect to extract a new URL.',
+          url,
+        });
         return;
       }
 
@@ -324,6 +356,38 @@ export default function App() {
     setSavedArticles([]);
     void clearAllSavedArticlesFromDb();
   };
+
+  const handleToggleFavoriteArticle = useCallback(
+    (id: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const target = savedArticles.find((item) => item.id === id);
+      if (!target) return;
+      const nextFavorite = !target.isFavorite;
+      setSavedArticles((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, isFavorite: nextFavorite } : item))
+      );
+      void updateArticleFlagsInDb(id, { isFavorite: nextFavorite }).then((list) => {
+        if (list.length > 0) setSavedArticles(list);
+      });
+    },
+    [savedArticles]
+  );
+
+  const handleToggleArchiveArticle = useCallback(
+    (id: string, e: React.MouseEvent) => {
+      e.stopPropagation();
+      const target = savedArticles.find((item) => item.id === id);
+      if (!target) return;
+      const nextArchived = !target.isArchived;
+      setSavedArticles((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, isArchived: nextArchived } : item))
+      );
+      void updateArticleFlagsInDb(id, { isArchived: nextArchived }).then((list) => {
+        if (list.length > 0) setSavedArticles(list);
+      });
+    },
+    [savedArticles]
+  );
 
   const closeReader = () => {
     if (activeFetchControllerRef.current) {
@@ -490,7 +554,10 @@ export default function App() {
           recentArticles={savedArticles}
           onSelectRecentArticle={handleSelectRecentArticle}
           onDeleteRecentArticle={handleDeleteRecentArticle}
+          onToggleFavoriteRecentArticle={handleToggleFavoriteArticle}
+          onToggleArchiveRecentArticle={handleToggleArchiveArticle}
           onClearAllRecent={handleClearAllRecent}
+          isOnline={isOnline}
           preferences={preferences}
           onUpdatePreferences={handleUpdatePreferences}
           libraryViewMode={libraryViewMode}
