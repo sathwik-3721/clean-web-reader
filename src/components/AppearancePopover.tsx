@@ -135,7 +135,7 @@ export function AppearancePopover({
       >
         {mode === 'theme-only' ? (
           <>
-            <ActiveThemeIcon size={14} strokeWidth={1.75} className="shrink-0" />
+            <ActiveThemeIcon size={14} strokeWidth={1.5} className="shrink-0" />
             <span>{triggerLabel || activeThemeMeta.label}</span>
           </>
         ) : (
@@ -193,7 +193,7 @@ export function AppearancePopover({
                         setIsOpen(false);
                       }
                     }}
-                    className={`flex flex-col items-center gap-1.5 py-2.5 px-2 rounded-lg border text-xs font-medium transition-all duration-150 cursor-pointer ${
+                    className={`flex flex-col items-center gap-2 py-2.5 px-2 rounded-lg border text-xs font-medium transition-colors duration-150 cursor-pointer ${
                       isSelected
                         ? 'border-accent bg-accent-soft text-accent'
                         : 'border-hairline bg-canvas/40 text-ink-secondary hover:border-ink-muted hover:text-ink'
@@ -207,7 +207,7 @@ export function AppearancePopover({
                       }}
                       className="w-7 h-7 rounded-md border flex items-center justify-center text-[11px] font-semibold"
                     >
-                      {isSelected ? <Check size={13} strokeWidth={2.25} /> : 'Aa'}
+                      {isSelected ? <Check size={14} strokeWidth={1.5} /> : 'Aa'}
                     </span>
                     <span className="whitespace-nowrap">{option.label}</span>
                   </button>

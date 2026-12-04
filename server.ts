@@ -1,4 +1,7 @@
 import express from "express";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import axios from "axios";
@@ -6,299 +9,194 @@ import * as cheerio from "cheerio";
 import { marked } from "marked";
 import { JSDOM } from "jsdom";
 import { Readability } from "@mozilla/readability";
+import {
+  ExtractedArticle,
+  HttpErrorPayload,
+  HttpGetFn,
+  LookupAddressFn,
+  ProviderFailure,
+  SlidingWindowRateLimiter,
+  TtlLruCache,
+  assertPublicHttpUrl,
+  classifyAxiosError,
+  cleanTitleString,
+  computeWordMetrics,
+  fetchWithSafeRedirects,
+  isBlockedOrGateContent,
+  mapFailureToHttpError,
+  normalizeCacheKey,
+  normalizeImageUrl,
+  processContentImagesAndLinks,
+  selectPrimaryFailure
+} from "./server/extractionUtils.ts";
 
-interface ExtractedArticle {
-  title: string;
-  author: string;
-  image: string;
-  publishedAt: string;
-  contentHtml: string;
-  url: string;
-  wordCount: number;
-  readingTime: number;
-  sourceName?: string;
-}
+export type { ExtractedArticle };
 
-function normalizeAndValidateUrl(rawUrl: string): { valid: boolean; normalizedUrl?: string; error?: string; errorType?: string; suggestion?: string } {
-  if (!rawUrl || typeof rawUrl !== "string" || !rawUrl.trim()) {
-    return {
-      valid: false,
-      error: "Please enter an article URL.",
-      errorType: "invalid_url",
-      suggestion: "Paste a complete link such as https://example.com/story-title"
-    };
-  }
-
-  let trimmed = rawUrl.trim();
-
-  // If user entered without protocol (e.g. medium.com/@user/story or substack.com/...)
-  if (!/^https?:\/\//i.test(trimmed)) {
-    if (trimmed.includes(".") && !trimmed.includes(" ") && !trimmed.startsWith("/")) {
-      trimmed = "https://" + trimmed;
-    } else {
-      return {
-        valid: false,
-        error: "Invalid URL structure.",
-        errorType: "invalid_url",
-        suggestion: "Ensure the web address begins with http:// or https:// and contains a valid domain name."
+const defaultHttpGet: HttpGetFn = (url, config = {}) => {
+  const { resolvedIp, ...axiosConfig } = config as Record<string, any>;
+  if (resolvedIp && typeof resolvedIp === "string") {
+    const family = net.isIP(resolvedIp);
+    if (family === 4 || family === 6) {
+      const pinnedLookup = (
+        _hostname: string,
+        options: any,
+        callback?: (...args: any[]) => void
+      ) => {
+        const cb = typeof options === "function" ? options : callback;
+        if (!cb) return;
+        if (options && typeof options === "object" && options.all) {
+          cb(null, [{ address: resolvedIp, family }]);
+        } else {
+          cb(null, resolvedIp, family);
+        }
       };
+      axiosConfig.httpAgent = new http.Agent({ lookup: pinnedLookup as any });
+      axiosConfig.httpsAgent = new https.Agent({ lookup: pinnedLookup as any });
     }
   }
+  axiosConfig.proxy = false;
+  return axios.get(url, axiosConfig);
+};
+const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_ARTICLE_BYTES = 5 * 1024 * 1024; // 5 MB
 
-  try {
-    const parsed = new URL(trimmed);
-
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return {
-        valid: false,
-        error: "Unsupported protocol.",
-        errorType: "invalid_url",
-        suggestion: "Only http:// and https:// URLs are supported."
-      };
-    }
-
-    const hostname = parsed.hostname.toLowerCase();
-
-    // Check for private / internal addresses
-    if (
-      hostname === "localhost" ||
-      hostname === "127.0.0.1" ||
-      hostname === "0.0.0.0" ||
-      hostname === "::1" ||
-      hostname.endsWith(".local") ||
-      hostname.endsWith(".internal") ||
-      /^10\./.test(hostname) ||
-      /^192\.168\./.test(hostname) ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(hostname)
-    ) {
-      return {
-        valid: false,
-        error: "Local and private network addresses cannot be extracted.",
-        errorType: "invalid_url",
-        suggestion: "Please provide a publicly accessible internet URL."
-      };
-    }
-
-    if (!hostname.includes(".")) {
-      return {
-        valid: false,
-        error: "Incomplete web address.",
-        errorType: "invalid_url",
-        suggestion: "The domain name must include a valid top-level domain (e.g., .com, .org, .io)."
-      };
-    }
-
-    return { valid: true, normalizedUrl: parsed.href };
-  } catch {
-    return {
-      valid: false,
-      error: "Malformed URL.",
-      errorType: "invalid_url",
-      suggestion: "Check the address for typos or special characters that may break the URL format."
-    };
-  }
+function isHostOrSubdomain(hostname: string, domain: string): boolean {
+  const host = hostname.toLowerCase();
+  return host === domain || host.endsWith(`.${domain}`);
 }
 
-// Helper to extract best candidate from srcset
-function parseBestFromSrcset(srcset?: string, baseUrl?: string): string {
-  if (!srcset || typeof srcset !== "string") return "";
-  const parts = srcset.split(",").map(s => s.trim()).filter(Boolean);
-  if (parts.length === 0) return "";
-  const lastCandidate = parts[parts.length - 1];
-  const urlPart = lastCandidate.split(/\s+/)[0];
-  if (!urlPart) return "";
-  return normalizeImageUrl(urlPart, baseUrl || "");
-}
-
-// Convert relative URLs and fix CDN hotlinking / relative redirect issues
-function normalizeImageUrl(rawSrc: string, baseUrl: string): string {
-  if (!rawSrc || typeof rawSrc !== "string") return "";
-  let src = rawSrc.replace(/&amp;/g, "&").trim();
-  if (!src) return "";
-  if (src.startsWith("data:image/svg") && (src.includes("placeholder") || src.includes("spinner") || src.includes("loading"))) return "";
-  if (src.startsWith("data:image/") && src.length < 150) return "";
-
-  // Protocol-relative
-  if (src.startsWith("//")) {
-    src = "https:" + src;
+function normalizeRateLimitIp(rawIp: string): string {
+  const cleaned = rawIp.trim().toLowerCase().replace(/^::ffff:/, "");
+  if (net.isIPv4(cleaned)) return cleaned;
+  if (net.isIPv6(cleaned)) {
+    // Expand :: to group IPv6 clients by /64 subnet
+    const halves = cleaned.split("::");
+    const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+    const right = halves.length > 1 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+    const fillCount = Math.max(0, 8 - left.length - right.length);
+    const full = [...left, ...Array(fillCount).fill("0"), ...right].map((g) => g.padStart(4, "0"));
+    return `${full.slice(0, 4).join(":")}::/64`;
   }
-
-  // Convert relative to absolute URL
-  if (!src.startsWith("http://") && !src.startsWith("https://")) {
-    try {
-      src = new URL(src, baseUrl).href;
-    } catch {
-      return "";
-    }
-  }
-
-  // Convert Medium legacy cdn-images-1 to direct miro.medium.com (prevents relative redirect failures)
-  const mediumCdnMatch = src.match(/cdn-images-1\.medium\.com\/(?:max\/\d+|fit\/[^\/]+|\w+)\/([0-9]\*[a-zA-Z0-9_\-\.]+)/i);
-  if (mediumCdnMatch) {
-    return `https://miro.medium.com/v2/resize:fit:1200/${mediumCdnMatch[1]}`;
-  }
-
-  // Convert miro without resize:fit
-  const miroMatch = src.match(/miro\.medium\.com\/(?:max\/\d+)\/([0-9]\*[a-zA-Z0-9_\-\.]+)/i);
-  if (miroMatch) {
-    return `https://miro.medium.com/v2/resize:fit:1200/${miroMatch[1]}`;
-  }
-
-  return src;
-}
-
-// Clean and normalize all images and links in content
-function processContentImagesAndLinks($: cheerio.CheerioAPI, container: cheerio.Cheerio<any>, baseUrl: string, heroImageUrl?: string) {
-  // Remove tracking pixels, spacers, beacons and ad widgets
-  container.find("img[src*='_/stat'], img[src*='tracking'], img[width='1'], img[height='1'], img[src*='beacon'], img[src*='pixel']").remove();
-
-  // Remove source tags in pictures so browser falls back to clean normalized <img>
-  container.find("picture source").remove();
-
-  const heroKey = heroImageUrl ? heroImageUrl.split("/").pop()?.split("?")[0] : "";
-
-  container.find("img").each((idx, el) => {
-    const $img = $(el);
-    let rawSrc = 
-      $img.attr("data-src") || 
-      $img.attr("data-original") || 
-      $img.attr("data-actualsrc") || 
-      $img.attr("data-orig-file") ||
-      $img.attr("data-lazy-src") ||
-      $img.attr("data-hi-res-src") ||
-      $img.attr("data-full-url") ||
-      $img.attr("data-src-zoom") || 
-      $img.attr("data-url") ||
-      $img.attr("src") || 
-      "";
-
-    // If rawSrc is empty or tiny data URI, check srcset
-    if (!rawSrc || (rawSrc.startsWith("data:") && rawSrc.length < 200)) {
-      const bestFromSrcset = parseBestFromSrcset($img.attr("srcset") || $img.attr("data-srcset"), baseUrl);
-      if (bestFromSrcset) {
-        rawSrc = bestFromSrcset;
-      }
-    }
-
-    const normalized = normalizeImageUrl(rawSrc, baseUrl);
-    if (!normalized) {
-      $img.remove();
-      return;
-    }
-
-    // Deduplicate hero image if it appears as the first element in article body
-    if (idx === 0 && heroImageUrl && heroKey && (normalized === heroImageUrl || normalized.includes(heroKey))) {
-      const parent = $img.parent();
-      if (parent.is("figure") || parent.is("p") || parent.is("div")) {
-        parent.remove();
-      } else {
-        $img.remove();
-      }
-      return;
-    }
-
-    $img.attr("src", normalized);
-    $img.attr("data-original-src", normalized);
-    $img.attr("referrerpolicy", "no-referrer");
-    $img.attr("loading", "lazy");
-    $img.removeAttr("srcset");
-    $img.removeAttr("sizes");
-    $img.removeAttr("crossorigin");
-  });
-
-  // Convert relative anchor links to absolute links
-  container.find("a").each((_, el) => {
-    const href = $(el).attr("href");
-    if (href) {
-      try {
-        $(el).attr("href", new URL(href, baseUrl).href);
-        $(el).attr("target", "_blank");
-        $(el).attr("rel", "noopener noreferrer");
-      } catch {
-        // keep existing href
-      }
-    }
-  });
-}
-
-function cleanTitleString(rawTitle: string): string {
-  if (!rawTitle) return "Untitled Article";
-  return rawTitle
-    .replace(/\s*(\||\u2014|\u2013|-)\s*(Medium|Substack|The Verge|Wired|TechCrunch|Forbes|BBC News|CNN|Reuters|The Guardian|The New York Times|Ars Technica|Dev\.to|Wikipedia).*$/i, "")
-    .trim();
-}
-
-function computeWordMetrics(text: string): { wordCount: number; readingTime: number } {
-  const words = text.replace(/\s+/g, " ").trim().split(/\s+/).filter(Boolean);
-  const wordCount = words.length;
-  const readingTime = Math.max(1, Math.ceil(wordCount / 200));
-  return { wordCount, readingTime };
+  return cleaned || "unknown";
 }
 
 // Platform Adapter 1: Substack Native Post API & Feed Extractor
-async function trySubstackExtraction(targetUrl: string): Promise<ExtractedArticle | null> {
+export async function trySubstackExtraction(
+  targetUrl: string,
+  httpGet: HttpGetFn = defaultHttpGet,
+  signal?: AbortSignal,
+  nonSubstackCache?: TtlLruCache<boolean>,
+  lookupFn?: LookupAddressFn
+): Promise<{ article: ExtractedArticle | null; failure?: ProviderFailure }> {
+  let urlObj: URL;
+  let isSubstackHost = false;
+  let hostKey = "";
   try {
-    const urlObj = new URL(targetUrl);
-    const isSubstack = urlObj.hostname.includes("substack.com") || urlObj.pathname.startsWith("/p/");
-    if (!isSubstack) return null;
+    urlObj = new URL(targetUrl);
+    hostKey = urlObj.hostname.toLowerCase();
+    isSubstackHost = isHostOrSubdomain(hostKey, "substack.com");
+    const isSubstackPath = urlObj.pathname.startsWith("/p/");
+    if (!isSubstackHost && !isSubstackPath) return { article: null };
 
-    // Extract slug from /p/slug-name
+    if (!isSubstackHost && nonSubstackCache?.get(hostKey)) {
+      return { article: null };
+    }
+
     const slugMatch = urlObj.pathname.match(/\/p\/([a-zA-Z0-9_\-]+)/);
-    if (!slugMatch) return null;
+    if (!slugMatch) return { article: null };
 
     const slug = slugMatch[1];
     const apiUrl = `https://${urlObj.hostname}/api/v1/posts/${slug}`;
 
     console.log(`[Reader] Attempting Substack native API: ${apiUrl}`);
-    const apiRes = await axios.get(apiUrl, {
-      timeout: 8000,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "application/json"
-      }
-    });
+    const apiRes = await fetchWithSafeRedirects(
+      apiUrl,
+      {
+        timeout: isSubstackHost ? 8000 : 3000,
+        maxContentLength: MAX_ARTICLE_BYTES,
+        maxBodyLength: MAX_ARTICLE_BYTES,
+        signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+          "Accept": "application/json"
+        }
+      },
+      httpGet,
+      lookupFn
+    );
 
-    if (apiRes.data && apiRes.data.body_html) {
+    if (apiRes.data && typeof apiRes.data.body_html === "string" && apiRes.data.body_html.length > 0) {
       const data = apiRes.data;
-      const title = data.title || "Substack Post";
-      const author = data.publishedBylines?.[0]?.name || data.published_bylines?.[0]?.name || "";
-      const publishedAt = data.post_date || "";
-      const rawCoverImg = data.cover_image || "";
+      const title = typeof data.title === "string" && data.title.trim() ? data.title : "Substack Post";
+      const rawAuthor = data.publishedBylines?.[0]?.name ?? data.published_bylines?.[0]?.name;
+      const author = typeof rawAuthor === "string" ? rawAuthor : "";
+      const publishedAt = typeof data.post_date === "string" ? data.post_date : "";
+      const rawCoverImg = typeof data.cover_image === "string" ? data.cover_image : "";
       const image = normalizeImageUrl(rawCoverImg, targetUrl);
 
       const $ = cheerio.load(data.body_html);
-      // Strip Substack subscribe buttons, paywall teaser widgets, podcast audio players
       $(".subscribe-widget, .paywall, .teaser, .pencraft-button-component, .post-footer, .comments-section, .share-dialog").remove();
 
       processContentImagesAndLinks($, $("body").length > 0 ? $("body") : $.root(), targetUrl, image);
 
+      const extractedText = $.text();
+      if (isBlockedOrGateContent(extractedText)) {
+        return {
+          article: null,
+          failure: {
+            kind: "blocked",
+            provider: "substack",
+            status: 403,
+            message: "Substack API returned a gate page."
+          }
+        };
+      }
+
       const contentHtml = $("body").html() || data.body_html;
-      const { wordCount, readingTime } = computeWordMetrics($.text());
+      const { wordCount, readingTime } = computeWordMetrics(extractedText);
 
       if (wordCount >= 25) {
         console.log(`[Reader] Successfully extracted Substack article via native API! "${title}" (${wordCount} words)`);
         return {
-          title,
-          author,
-          image,
-          publishedAt,
-          contentHtml,
-          url: targetUrl,
-          wordCount,
-          readingTime,
-          sourceName: "Substack"
+          article: {
+            title,
+            author,
+            image,
+            publishedAt,
+            contentHtml,
+            url: targetUrl,
+            wordCount,
+            readingTime,
+            sourceName: "Substack"
+          }
         };
       }
     }
+    if (!isSubstackHost && hostKey) {
+      nonSubstackCache?.set(hostKey, true);
+    }
   } catch (err: any) {
+    const failure = classifyAxiosError(err, "substack");
+    if (!isSubstackHost && hostKey && (failure.kind === "not_found" || failure.kind === "parse_error")) {
+      nonSubstackCache?.set(hostKey, true);
+    }
     console.warn(`[Reader] Substack native API check failed:`, err.message);
+    return { article: null, failure };
   }
 
-  return null;
+  return { article: null };
 }
 
 // Platform Adapter 2: Medium RSS & Feed Extractor
-async function tryMediumRssExtraction(targetUrl: string): Promise<ExtractedArticle | null> {
+export async function tryMediumRssExtraction(
+  targetUrl: string,
+  httpGet: HttpGetFn = defaultHttpGet,
+  signal?: AbortSignal,
+  lookupFn?: LookupAddressFn
+): Promise<{ article: ExtractedArticle | null; failure?: ProviderFailure }> {
+  let lastFailure: ProviderFailure | undefined;
+  let hadSuccessfulFeed = false;
+
   try {
     const urlObj = new URL(targetUrl);
     const pathname = urlObj.pathname;
@@ -308,29 +206,50 @@ async function tryMediumRssExtraction(targetUrl: string): Promise<ExtractedArtic
     const postIdMatch = pathname.match(/-([a-f0-9]{8,16})(?:\?|#|$)/i) || pathname.match(/\/p\/([a-f0-9]{8,16})/i);
     const postId = postIdMatch ? postIdMatch[1] : null;
 
-    let feedUrls: string[] = [];
+    const feedUrls: string[] = [];
 
     if (userMatch) {
       feedUrls.push(`https://medium.com/feed/${userMatch[1]}`);
     } else if (pubMatch && !["tag", "search", "topic", "feed", "m"].includes(pubMatch[1])) {
       feedUrls.push(`https://medium.com/feed/${pubMatch[1]}`);
       feedUrls.push(`https://${urlObj.hostname}/feed`);
-    } else if (urlObj.hostname.includes("towardsdatascience.com") || urlObj.hostname.includes("betterprogramming.pub")) {
+    } else if (
+      isHostOrSubdomain(urlObj.hostname, "towardsdatascience.com") ||
+      isHostOrSubdomain(urlObj.hostname, "betterprogramming.pub")
+    ) {
       feedUrls.push(`https://${urlObj.hostname}/feed`);
     }
 
     for (const feedUrl of feedUrls) {
       try {
         console.log(`[Reader] Attempting Medium RSS feed: ${feedUrl}`);
-        const feedRes = await axios.get(feedUrl, {
-          timeout: 7000,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-            "Accept": "application/rss+xml, application/xml, text/xml, */*"
-          }
-        });
+        const feedRes = await fetchWithSafeRedirects(
+          feedUrl,
+          {
+            timeout: 7000,
+            maxContentLength: MAX_ARTICLE_BYTES,
+            maxBodyLength: MAX_ARTICLE_BYTES,
+            signal,
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+              "Accept": "application/rss+xml, application/xml, text/xml, */*"
+            }
+          },
+          httpGet,
+          lookupFn
+        );
 
         if (!feedRes.data || typeof feedRes.data !== "string") continue;
+        if (isBlockedOrGateContent(feedRes.data)) {
+          lastFailure = {
+            kind: "blocked",
+            provider: "medium-rss",
+            status: 403,
+            message: "Medium RSS feed returned a gate page."
+          };
+          continue;
+        }
+        hadSuccessfulFeed = true;
 
         const $ = cheerio.load(feedRes.data, { xmlMode: true });
         let matchedItem: any = null;
@@ -343,7 +262,7 @@ async function tryMediumRssExtraction(targetUrl: string): Promise<ExtractedArtic
             matchedItem = el;
             return false;
           }
-          if (link.includes(pathname) || targetUrl.includes(link)) {
+          if (link && ((pathname !== "/" && link.includes(pathname)) || link === targetUrl)) {
             matchedItem = el;
             return false;
           }
@@ -354,7 +273,7 @@ async function tryMediumRssExtraction(targetUrl: string): Promise<ExtractedArtic
           const title = cleanTitleString($item.find("title").text().trim() || "Medium Story");
           const author = $item.find("dc\\:creator, creator").text().trim() || "";
           const publishedAt = $item.find("pubDate").text().trim() || "";
-          let rawContent = $item.find("content\\:encoded").text().trim();
+          const rawContent = $item.find("content\\:encoded").text().trim();
 
           if (rawContent) {
             const $content = cheerio.load(rawContent);
@@ -368,38 +287,46 @@ async function tryMediumRssExtraction(targetUrl: string): Promise<ExtractedArtic
             console.log(`[Reader] Successfully extracted Medium article via RSS feed! "${title}"`);
 
             return {
-              title,
-              author,
-              image,
-              publishedAt,
-              contentHtml: $content.html() || rawContent,
-              url: targetUrl,
-              wordCount,
-              readingTime,
-              sourceName: "Medium"
+              article: {
+                title,
+                author,
+                image,
+                publishedAt,
+                contentHtml: $content.html() || rawContent,
+                url: targetUrl,
+                wordCount,
+                readingTime,
+                sourceName: "Medium"
+              }
             };
           }
         }
       } catch (feedErr: any) {
+        lastFailure = classifyAxiosError(feedErr, "medium-rss");
         console.warn(`[Reader] Medium feed fetch failed for ${feedUrl}:`, feedErr.message);
       }
     }
   } catch (err: any) {
+    lastFailure = classifyAxiosError(err, "medium-rss");
     console.warn(`[Reader] Medium RSS check error:`, err.message);
   }
 
-  return null;
+  return { article: null, failure: hadSuccessfulFeed ? undefined : lastFailure };
 }
 
 // Platform Adapter 3: Dev.to Native API Extractor
-async function tryDevToExtraction(targetUrl: string): Promise<ExtractedArticle | null> {
+export async function tryDevToExtraction(
+  targetUrl: string,
+  httpGet: HttpGetFn = defaultHttpGet,
+  signal?: AbortSignal,
+  lookupFn?: LookupAddressFn
+): Promise<{ article: ExtractedArticle | null; failure?: ProviderFailure }> {
   try {
     const urlObj = new URL(targetUrl);
-    if (!urlObj.hostname.includes("dev.to")) return null;
+    if (!isHostOrSubdomain(urlObj.hostname, "dev.to")) return { article: null };
 
-    // Pattern: /username/slug
     const match = urlObj.pathname.match(/^\/([^\/]+)\/([^\/\?#]+)/);
-    if (!match) return null;
+    if (!match) return { article: null };
 
     const username = match[1];
     const slug = match[2];
@@ -407,51 +334,80 @@ async function tryDevToExtraction(targetUrl: string): Promise<ExtractedArticle |
     const apiUrl = `https://dev.to/api/articles/${username}/${slug}`;
     console.log(`[Reader] Attempting Dev.to API: ${apiUrl}`);
 
-    const res = await axios.get(apiUrl, {
-      timeout: 7000,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-      }
-    });
+    const res = await fetchWithSafeRedirects(
+      apiUrl,
+      {
+        timeout: 7000,
+        maxContentLength: MAX_ARTICLE_BYTES,
+        maxBodyLength: MAX_ARTICLE_BYTES,
+        signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
+      },
+      httpGet,
+      lookupFn
+    );
 
-    if (res.data && res.data.body_html) {
+    if (res.data && typeof res.data.body_html === "string" && res.data.body_html.length > 0) {
       const data = res.data;
-      const title = data.title || "Dev.to Article";
-      const author = data.user?.name || username;
-      const publishedAt = data.published_at || "";
-      const image = normalizeImageUrl(data.cover_image || data.social_image || "", targetUrl);
+      const title = typeof data.title === "string" && data.title.trim() ? data.title : "Dev.to Article";
+      const rawAuthor = data.user?.name;
+      const author = typeof rawAuthor === "string" && rawAuthor.trim() ? rawAuthor : username;
+      const publishedAt = typeof data.published_at === "string" ? data.published_at : "";
+      const rawCover = typeof data.cover_image === "string" ? data.cover_image : typeof data.social_image === "string" ? data.social_image : "";
+      const image = normalizeImageUrl(rawCover, targetUrl);
 
       const $ = cheerio.load(data.body_html);
       processContentImagesAndLinks($, $("body").length > 0 ? $("body") : $.root(), targetUrl, image);
 
-      const { wordCount, readingTime } = computeWordMetrics($.text());
+      const extractedText = $.text();
+      if (isBlockedOrGateContent(extractedText)) {
+        return {
+          article: null,
+          failure: {
+            kind: "blocked",
+            provider: "devto",
+            status: 403,
+            message: "Dev.to response matched a gate page."
+          }
+        };
+      }
+
+      const { wordCount, readingTime } = computeWordMetrics(extractedText);
 
       return {
-        title,
-        author,
-        image,
-        publishedAt,
-        contentHtml: $("body").html() || data.body_html,
-        url: targetUrl,
-        wordCount,
-        readingTime,
-        sourceName: "Dev.to"
+        article: {
+          title,
+          author,
+          image,
+          publishedAt,
+          contentHtml: $("body").html() || data.body_html,
+          url: targetUrl,
+          wordCount,
+          readingTime,
+          sourceName: "Dev.to"
+        }
       };
     }
   } catch (err: any) {
+    const failure = classifyAxiosError(err, "devto");
     console.warn(`[Reader] Dev.to API extraction failed:`, err.message);
+    return { article: null, failure };
   }
 
-  return null;
+  return { article: null };
 }
 
 // Universal Engine 1: Mozilla Readability (Firefox Reader Mode Engine)
-function runMozillaReadability(htmlData: string, targetUrl: string): ExtractedArticle | null {
+export function runMozillaReadability(
+  htmlData: string,
+  targetUrl: string
+): { article: ExtractedArticle | null; blocked: boolean } {
   try {
     const dom = new JSDOM(htmlData, { url: targetUrl });
     const doc = dom.window.document;
 
-    // Extract high-fidelity metadata from <meta> tags before DOM modifications
     const getMeta = (prop: string) => {
       const el = doc.querySelector(`meta[property="${prop}"], meta[name="${prop}"]`);
       return el ? el.getAttribute("content")?.trim() || "" : "";
@@ -463,7 +419,6 @@ function runMozillaReadability(htmlData: string, targetUrl: string): ExtractedAr
     const metaDate = getMeta("article:published_time") || getMeta("publish-date") || getMeta("date");
     const metaSiteName = getMeta("og:site_name");
 
-    // Remove noise elements that interfere with readability scoring
     const noiseSelectors = [
       "script", "style", "noscript", "iframe", "svg", "form",
       "dialog", ".cookie-banner", ".consent-banner", ".ad", ".ads",
@@ -480,12 +435,14 @@ function runMozillaReadability(htmlData: string, targetUrl: string): ExtractedAr
     });
 
     const parsed = reader.parse();
-    if (!parsed || !parsed.content) return null;
+    if (!parsed || !parsed.content) return { article: null, blocked: false };
+    if (isBlockedOrGateContent(parsed.textContent || "")) {
+      return { article: null, blocked: true };
+    }
 
     const $ = cheerio.load(parsed.content);
     const heroImage = normalizeImageUrl(metaImage || $("img").first().attr("src") || "", targetUrl);
 
-    // Normalize images and links
     processContentImagesAndLinks($, $("body").length > 0 ? $("body") : $.root(), targetUrl, heroImage);
 
     const cleanHtml = $("body").html() || parsed.content;
@@ -508,34 +465,39 @@ function runMozillaReadability(htmlData: string, targetUrl: string): ExtractedAr
       console.log(`[Reader] Mozilla Readability extracted successfully: "${title}" (${wordCount} words)`);
 
       return {
-        title,
-        author,
-        image: heroImage,
-        publishedAt,
-        contentHtml: cleanHtml,
-        url: targetUrl,
-        wordCount,
-        readingTime,
-        sourceName
+        article: {
+          title,
+          author,
+          image: heroImage,
+          publishedAt,
+          contentHtml: cleanHtml,
+          url: targetUrl,
+          wordCount,
+          readingTime,
+          sourceName
+        },
+        blocked: false
       };
     }
   } catch (err: any) {
     console.warn(`[Reader] Mozilla Readability error:`, err.message);
   }
 
-  return null;
+  return { article: null, blocked: false };
 }
 
 // Universal Engine 2: Cheerio Semantic Fallback
-function runCheerioExtraction(htmlData: string, targetUrl: string): ExtractedArticle | null {
+export function runCheerioExtraction(
+  htmlData: string,
+  targetUrl: string
+): { article: ExtractedArticle | null; blocked: boolean } {
   try {
     const $ = cheerio.load(htmlData);
 
-    // Strip noise
     $("script, style, noscript, iframe, svg, header, nav, footer, aside, form, button, input, textarea, select, dialog").remove();
     $(".pw-revenue-rule, #wm-ipp-base, #wm-ipp-print, .ad, .ads, .advertisement, .ad-container, .social-share, .share-buttons, .cookie-banner, .consent-banner, [aria-hidden='true']").remove();
 
-    let title = 
+    let title =
       $('meta[property="og:title"]').attr("content") ||
       $('meta[name="twitter:title"]').attr("content") ||
       $("h1").first().text().trim() ||
@@ -544,7 +506,7 @@ function runCheerioExtraction(htmlData: string, targetUrl: string): ExtractedArt
 
     title = cleanTitleString(title);
 
-    const author = 
+    const author =
       $('meta[property="article:author"]').attr("content") ||
       $('meta[name="author"]').attr("content") ||
       $('meta[name="twitter:creator"]').attr("content") ||
@@ -553,14 +515,14 @@ function runCheerioExtraction(htmlData: string, targetUrl: string): ExtractedArt
       $('a[href*="/@"]').first().text().trim() ||
       "";
 
-    const rawHeroImg = 
+    const rawHeroImg =
       $('meta[property="og:image"]').attr("content") ||
       $('meta[name="twitter:image"]').attr("content") ||
       "";
 
     const image = normalizeImageUrl(rawHeroImg, targetUrl);
 
-    const publishedAt = 
+    const publishedAt =
       $('meta[property="article:published_time"]').attr("content") ||
       $('meta[name="publish-date"]').attr("content") ||
       $('time[datetime]').first().attr("datetime") ||
@@ -568,14 +530,13 @@ function runCheerioExtraction(htmlData: string, targetUrl: string): ExtractedArt
 
     const siteName = $('meta[property="og:site_name"]').attr("content") || "";
 
-    // Candidate selector list for diverse CMSs
     const candidateSelectors = [
-      "#mw-content-text > .mw-parser-output", // Wikipedia
-      ".meteredContent",                     // Medium
-      ".post-body, .available-content",       // Substack
-      ".crayons-article__main, #article-body",// Dev.to
-      ".gh-content, .gh-article",             // Ghost blogs
-      ".entry-content, .post-content, .wp-block-post-content", // WordPress
+      "#mw-content-text > .mw-parser-output",
+      ".meteredContent",
+      ".post-body, .available-content",
+      ".crayons-article__main, #article-body",
+      ".gh-content, .gh-article",
+      ".entry-content, .post-content, .wp-block-post-content",
       "article",
       "main",
       '[role="main"]',
@@ -602,48 +563,94 @@ function runCheerioExtraction(htmlData: string, targetUrl: string): ExtractedArt
 
     processContentImagesAndLinks($, contentElement, targetUrl, image);
 
-    const { wordCount, readingTime } = computeWordMetrics(contentElement.text());
+    const extractedText = contentElement.text();
+    if (isBlockedOrGateContent(extractedText)) {
+      return { article: null, blocked: true };
+    }
+
+    const { wordCount, readingTime } = computeWordMetrics(extractedText);
 
     if (wordCount >= 25) {
       return {
-        title: title || "Untitled Article",
-        author,
-        image,
-        publishedAt,
-        contentHtml: contentElement.html() || "",
-        url: targetUrl,
-        wordCount,
-        readingTime,
-        sourceName: siteName
+        article: {
+          title: title || "Untitled Article",
+          author,
+          image,
+          publishedAt,
+          contentHtml: contentElement.html() || "",
+          url: targetUrl,
+          wordCount,
+          readingTime,
+          sourceName: siteName
+        },
+        blocked: false
       };
     }
   } catch (err: any) {
     console.warn(`[Reader] Cheerio extraction error:`, err.message);
   }
 
-  return null;
+  return { article: null, blocked: false };
 }
 
 // Universal Engine 3: Jina Reader Proxy (handles Cloudflare bypass, JS SPAs, and Paywalls)
-async function tryJinaReaderFallback(targetUrl: string): Promise<ExtractedArticle | null> {
+export async function tryJinaReaderFallback(
+  targetUrl: string,
+  httpGet: HttpGetFn = defaultHttpGet,
+  signal?: AbortSignal,
+  lookupFn?: LookupAddressFn
+): Promise<{ article: ExtractedArticle | null; failure?: ProviderFailure }> {
   try {
     console.log(`[Reader] Attempting Jina Reader proxy: https://r.jina.ai/${targetUrl}`);
-    const jinaRes = await axios.get(`https://r.jina.ai/${targetUrl}`, {
-      timeout: 14000,
-      headers: {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CleanWebReader/2.0",
-        "Accept": "text/plain, text/markdown, text/html"
-      }
-    });
+    const jinaRes = await fetchWithSafeRedirects(
+      `https://r.jina.ai/${targetUrl}`,
+      {
+        timeout: 14000,
+        maxContentLength: MAX_ARTICLE_BYTES,
+        maxBodyLength: MAX_ARTICLE_BYTES,
+        signal,
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ReadInPeace/2.0",
+          "Accept": "text/plain, text/markdown, text/html"
+        }
+      },
+      httpGet,
+      lookupFn
+    );
 
     const raw = typeof jinaRes.data === "string" ? jinaRes.data : String(jinaRes.data);
-    if (!raw || raw.length < 200) return null;
+    if (isBlockedOrGateContent(raw)) {
+      console.warn(`[Reader] Jina Reader hit a block/gate page for ${targetUrl}`);
+      return {
+        article: null,
+        failure: {
+          kind: "blocked",
+          provider: "jina",
+          status: 403,
+          message: "Jina Reader hit an upstream security or bot gate."
+        }
+      };
+    }
 
-    const titleMatch = raw.match(/^Title:\s*(.+)$/m);
+    if (!raw || raw.length < 200) {
+      return {
+        article: null,
+        failure: {
+          kind: "parse_error",
+          provider: "jina",
+          message: "Jina Reader returned an empty or minimal payload."
+        }
+      };
+    }
+
+    const titleMatch = raw.match(/^Title:[ \t]*([^\r\n]+)$/m);
     let title = titleMatch ? titleMatch[1].trim() : "Extracted Article";
+    if (!title || /^URL Source:/i.test(title)) {
+      title = "Extracted Article";
+    }
     title = cleanTitleString(title);
 
-    const pubMatch = raw.match(/^Published Time:\s*(.+)$/m);
+    const pubMatch = raw.match(/^Published Time:[ \t]*([^\r\n]+)$/m);
     const publishedAt = pubMatch ? pubMatch[1].trim() : "";
 
     const contentIdx = raw.indexOf("Markdown Content:");
@@ -653,6 +660,19 @@ async function tryJinaReaderFallback(targetUrl: string): Promise<ExtractedArticl
     const html = typeof parsedHtmlResult === "string" ? parsedHtmlResult : await parsedHtmlResult;
 
     const $ = cheerio.load(html);
+    if (isBlockedOrGateContent($.text())) {
+      console.warn(`[Reader] Jina Reader parsed content matched block/gate signature for ${targetUrl}`);
+      return {
+        article: null,
+        failure: {
+          kind: "blocked",
+          provider: "jina",
+          status: 403,
+          message: "Jina Reader parsed content matched a security gate."
+        }
+      };
+    }
+
     const rawHeroImg = $("img").first().attr("src") || "";
     const image = normalizeImageUrl(rawHeroImg, targetUrl);
 
@@ -663,297 +683,649 @@ async function tryJinaReaderFallback(targetUrl: string): Promise<ExtractedArticl
     if (wordCount >= 20) {
       console.log(`[Reader] Successfully extracted article via Jina Reader proxy! "${title}"`);
       return {
-        title,
-        author: "",
-        image,
-        publishedAt,
-        contentHtml: $("body").html() || html,
-        url: targetUrl,
-        wordCount,
-        readingTime
+        article: {
+          title,
+          author: "",
+          image,
+          publishedAt,
+          contentHtml: $("body").html() || html,
+          url: targetUrl,
+          wordCount,
+          readingTime
+        }
       };
     }
-  } catch (jinaErr: any) {
-    console.warn(`[Reader] Jina Reader fallback failed:`, jinaErr.message);
-  }
 
-  return null;
+    return {
+      article: null,
+      failure: {
+        kind: "parse_error",
+        provider: "jina",
+        message: "Jina Reader yielded insufficient readable words."
+      }
+    };
+  } catch (jinaErr: any) {
+    const failure = classifyAxiosError(jinaErr, "jina");
+    console.warn(`[Reader] Jina Reader fallback failed:`, jinaErr.message);
+    return { article: null, failure };
+  }
 }
 
-async function startServer() {
-  const app = express();
-  const PORT = 3000;
+export async function extractArticlePipeline(
+  rawUrl: string,
+  deps?: {
+    httpGet?: HttpGetFn;
+    lookupFn?: LookupAddressFn;
+    cache?: TtlLruCache<ExtractedArticle> | null;
+    nonSubstackCache?: TtlLruCache<boolean>;
+    budgetMs?: number;
+    forceRefresh?: boolean;
+    signal?: AbortSignal;
+  }
+): Promise<
+  | { ok: true; article: ExtractedArticle }
+  | { ok: false; error: HttpErrorPayload }
+> {
+  const httpGet = deps?.httpGet ?? defaultHttpGet;
+  const lookupFn = deps?.lookupFn;
+  const cache = deps?.cache ?? null;
+  const nonSubstackCache = deps?.nonSubstackCache;
 
+  const validation = await assertPublicHttpUrl(rawUrl, lookupFn);
+  if (!validation.valid || !validation.normalizedUrl) {
+    return {
+      ok: false,
+      error: {
+        status: validation.errorType === "network_error" ? 502 : 400,
+        body: {
+          error: validation.error || "Invalid URL",
+          errorType: (validation.errorType as any) || "invalid_url",
+          message: validation.error || "Invalid URL",
+          suggestion: validation.suggestion || "Please enter a valid http:// or https:// URL."
+        }
+      }
+    };
+  }
+
+  const targetUrl = validation.normalizedUrl;
+  const cacheKey = normalizeCacheKey(targetUrl);
+  if (cache && !deps?.forceRefresh) {
+    const cachedArticle = cache.get(cacheKey);
+    if (cachedArticle) {
+      console.log(`[Reader] Cache hit for ${cacheKey}`);
+      return { ok: true, article: cachedArticle };
+    }
+  }
+
+  const parsedTarget = new URL(targetUrl);
+  const hostname = parsedTarget.hostname.toLowerCase();
+  const failures: ProviderFailure[] = [];
+
+  const returnSuccess = (article: ExtractedArticle): { ok: true; article: ExtractedArticle } => {
+    cache?.set(cacheKey, article);
+    return { ok: true, article };
+  };
+
+  const budgetMs = deps?.budgetMs ?? 18_000;
+  const budgetController = new AbortController();
+  const budgetTimer = setTimeout(() => {
+    budgetController.abort(new Error(`Extraction exceeded ${budgetMs}ms budget`));
+  }, budgetMs);
+  const externalSignal = deps?.signal;
+  const onExternalAbort = () => {
+    budgetController.abort(externalSignal?.reason ?? new Error("Client disconnected"));
+  };
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      onExternalAbort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  console.log(`[Reader] Processing article: ${targetUrl}`);
+
+  try {
+    // STAGE A: Native Platform Adapters
+    const isSubstackDomain = isHostOrSubdomain(hostname, "substack.com");
+    if (isSubstackDomain || parsedTarget.pathname.startsWith("/p/")) {
+      const substack = await trySubstackExtraction(
+        targetUrl,
+        httpGet,
+        budgetController.signal,
+        nonSubstackCache,
+        lookupFn
+      );
+      if (substack.article) return returnSuccess(substack.article);
+      if (substack.failure && isSubstackDomain) {
+        failures.push(substack.failure);
+      }
+    }
+
+    if (isHostOrSubdomain(hostname, "dev.to") && !budgetController.signal.aborted) {
+      const devTo = await tryDevToExtraction(targetUrl, httpGet, budgetController.signal, lookupFn);
+      if (devTo.article) return returnSuccess(devTo.article);
+      if (devTo.failure) failures.push(devTo.failure);
+    }
+
+    const isMediumDomain =
+      isHostOrSubdomain(hostname, "medium.com") ||
+      hostname.endsWith(".pub") ||
+      isHostOrSubdomain(hostname, "towardsdatascience.com") ||
+      isHostOrSubdomain(hostname, "betterprogramming.pub");
+    if (isMediumDomain && !budgetController.signal.aborted) {
+      const mediumRss = await tryMediumRssExtraction(targetUrl, httpGet, budgetController.signal, lookupFn);
+      if (mediumRss.article) return returnSuccess(mediumRss.article);
+      if (mediumRss.failure) failures.push(mediumRss.failure);
+    }
+
+    // STAGE B: Universal Direct Fetch & Parse
+    let htmlData = "";
+    let jinaAttempted = false;
+    let unsupportedContentTypeResponse: HttpErrorPayload | null = null;
+
+    if (!budgetController.signal.aborted) {
+      try {
+        const response = await fetchWithSafeRedirects(
+          targetUrl,
+          {
+            headers: {
+              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+              "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+              "Accept-Language": "en-US,en;q=0.9",
+              "Referer": "https://t.co/",
+              "Sec-Ch-Ua": '"Chromium";v="126", "Not.A/Brand";v="24", "Google Chrome";v="126"',
+              "Sec-Ch-Ua-Mobile": "?0",
+              "Sec-Ch-Ua-Platform": '"Windows"',
+              "Sec-Fetch-Dest": "document",
+              "Sec-Fetch-Mode": "navigate",
+              "Sec-Fetch-Site": "cross-site",
+              "Upgrade-Insecure-Requests": "1"
+            },
+            timeout: 9000,
+            maxContentLength: MAX_ARTICLE_BYTES,
+            maxBodyLength: MAX_ARTICLE_BYTES,
+            signal: budgetController.signal,
+            responseType: "text"
+          },
+          httpGet,
+          lookupFn
+        );
+
+        htmlData = typeof response.data === "string" ? response.data : String(response.data);
+
+        const rawContentType = response.headers?.["content-type"];
+        const contentType = typeof rawContentType === "string" ? rawContentType : String(rawContentType || "");
+        if (contentType && !contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
+          unsupportedContentTypeResponse = {
+            status: 415,
+            body: {
+              error: "Unsupported Content Type",
+              errorType: "parse_error",
+              message: `The URL points to non-HTML content (${contentType.split(";")[0]}).`,
+              suggestion: "Please enter a link to a readable text web page rather than a media file or raw API endpoint."
+            }
+          };
+        } else {
+          const isCloudflareChallenge =
+            htmlData.includes("challenges.cloudflare.com") ||
+            htmlData.includes("Attention Required! | Cloudflare") ||
+            (htmlData.includes("Just a moment...") && htmlData.includes("Cloudflare"));
+
+          if (isCloudflareChallenge || isBlockedOrGateContent(htmlData)) {
+            htmlData = "";
+            failures.push({
+              kind: "blocked",
+              provider: "direct",
+              status: 403,
+              message: "Direct fetch hit anti-bot or network-security challenge."
+            });
+          }
+        }
+      } catch (directError: any) {
+        const failure = classifyAxiosError(directError, "direct");
+        failures.push(failure);
+        console.warn(
+          `[Reader] Direct fetch failed for ${targetUrl} (${failure.status || failure.message}). Attempting bypass fallbacks...`
+        );
+      }
+    }
+
+    if (unsupportedContentTypeResponse) {
+      return { ok: false, error: unsupportedContentTypeResponse };
+    }
+
+    // If direct fetch failed or was skipped, race Stage C (Jina) and Stage D (Internet Archive + parse) in parallel
+    if (!htmlData && !budgetController.signal.aborted) {
+      jinaAttempted = true;
+      const raceController = new AbortController();
+      const onBudgetAbort = () => raceController.abort(budgetController.signal.reason);
+      budgetController.signal.addEventListener("abort", onBudgetAbort, { once: true });
+
+      const jinaPromise = tryJinaReaderFallback(targetUrl, httpGet, raceController.signal, lookupFn);
+      const archivePromise = (async (): Promise<{
+        article: ExtractedArticle | null;
+        failures: ProviderFailure[];
+      }> => {
+        const archiveFailures: ProviderFailure[] = [];
+        try {
+          const archiveUrl = `https://web.archive.org/web/2/${targetUrl}`;
+          const archiveResponse = await fetchWithSafeRedirects(
+            archiveUrl,
+            {
+              timeout: 10000,
+              maxContentLength: MAX_ARTICLE_BYTES,
+              maxBodyLength: MAX_ARTICLE_BYTES,
+              signal: raceController.signal,
+              headers: {
+                "User-Agent": "Mozilla/5.0 (compatible; ReadInPeace/2.0)"
+              }
+            },
+            httpGet,
+            lookupFn
+          );
+
+          const archiveBody =
+            typeof archiveResponse.data === "string"
+              ? archiveResponse.data
+              : String(archiveResponse.data || "");
+
+          if (isBlockedOrGateContent(archiveBody)) {
+            archiveFailures.push({
+              kind: "blocked",
+              provider: "archive",
+              status: 403,
+              message: "Internet Archive snapshot contained an upstream block page."
+            });
+            return { article: null, failures: archiveFailures };
+          }
+
+          if (archiveBody.length <= 500) {
+            archiveFailures.push({
+              kind: "not_found",
+              provider: "archive",
+              status: 404,
+              message: "Internet Archive returned an empty snapshot."
+            });
+            return { article: null, failures: archiveFailures };
+          }
+
+          console.log(`[Reader] Successfully recovered article via Web Archive mirror!`);
+          const readabilityOutcome = runMozillaReadability(archiveBody, targetUrl);
+          if (readabilityOutcome.article) {
+            return { article: readabilityOutcome.article, failures: archiveFailures };
+          }
+          if (readabilityOutcome.blocked) {
+            archiveFailures.push({
+              kind: "blocked",
+              provider: "readability",
+              status: 403,
+              message: "Extracted page matched a security gate."
+            });
+          }
+
+          const cheerioOutcome = runCheerioExtraction(archiveBody, targetUrl);
+          if (cheerioOutcome.article) {
+            return { article: cheerioOutcome.article, failures: archiveFailures };
+          }
+          if (cheerioOutcome.blocked) {
+            archiveFailures.push({
+              kind: "blocked",
+              provider: "cheerio",
+              status: 403,
+              message: "Extracted page matched a security gate."
+            });
+          }
+
+          if (archiveFailures.length === 0) {
+            archiveFailures.push({
+              kind: "parse_error",
+              provider: "parser",
+              message: "The archived page was reached, but no readable article text could be extracted."
+            });
+          }
+          return { article: null, failures: archiveFailures };
+        } catch (archiveError: any) {
+          const archiveFailure = classifyAxiosError(archiveError, "archive");
+          archiveFailures.push(archiveFailure);
+          console.error(`[Reader] All fallbacks failed for ${targetUrl}:`, archiveError.message);
+          return { article: null, failures: archiveFailures };
+        }
+      })();
+
+      try {
+        const firstRecoveredArticle = await new Promise<ExtractedArticle | null>((resolve) => {
+          let settled = 0;
+          let resolved = false;
+          const onCandidate = (article: ExtractedArticle | null) => {
+            settled += 1;
+            if (!resolved && article) {
+              resolved = true;
+              resolve(article);
+            } else if (!resolved && settled === 2) {
+              resolve(null);
+            }
+          };
+
+          jinaPromise.then((res) => onCandidate(res.article), () => onCandidate(null));
+          archivePromise.then((res) => onCandidate(res.article), () => onCandidate(null));
+        });
+
+        if (firstRecoveredArticle) {
+          raceController.abort();
+          return returnSuccess(firstRecoveredArticle);
+        }
+
+        const [jinaResult, archiveResult] = await Promise.all([jinaPromise, archivePromise]);
+        if (jinaResult.failure) {
+          failures.push(jinaResult.failure);
+        }
+        if (archiveResult.failures.length > 0) {
+          failures.push(...archiveResult.failures);
+        }
+      } finally {
+        budgetController.signal.removeEventListener("abort", onBudgetAbort);
+      }
+    }
+
+    // STAGE E & F: Extract content with Mozilla Readability then Cheerio Semantic Fallback
+    if (htmlData) {
+      const readabilityOutcome = runMozillaReadability(htmlData, targetUrl);
+      if (readabilityOutcome.article) {
+        return returnSuccess(readabilityOutcome.article);
+      }
+      if (readabilityOutcome.blocked) {
+        failures.push({
+          kind: "blocked",
+          provider: "readability",
+          status: 403,
+          message: "Extracted page matched a security gate."
+        });
+      }
+
+      const cheerioOutcome = runCheerioExtraction(htmlData, targetUrl);
+      if (cheerioOutcome.article) {
+        return returnSuccess(cheerioOutcome.article);
+      }
+      if (cheerioOutcome.blocked) {
+        failures.push({
+          kind: "blocked",
+          provider: "cheerio",
+          status: 403,
+          message: "Extracted page matched a security gate."
+        });
+      }
+
+      // STAGE G: Single-run Jina fallback if static HTML yielded insufficient text (e.g. client-rendered JS SPA)
+      if (!jinaAttempted && !readabilityOutcome.blocked && !cheerioOutcome.blocked && !budgetController.signal.aborted) {
+        console.log(`[Reader] Static HTML yielded insufficient text; attempting Jina Reader for dynamic/SPA page...`);
+        jinaAttempted = true;
+        const jinaFinal = await tryJinaReaderFallback(targetUrl, httpGet, budgetController.signal, lookupFn);
+        if (jinaFinal.article) {
+          return returnSuccess(jinaFinal.article);
+        }
+        if (jinaFinal.failure) {
+          failures.push(jinaFinal.failure);
+        }
+      }
+
+      if (failures.length === 0) {
+        failures.push({
+          kind: "parse_error",
+          provider: "parser",
+          message: "The page was reached, but no readable article text could be extracted."
+        });
+      }
+    }
+
+    if (budgetController.signal.aborted && failures.length === 0) {
+      failures.push({
+        kind: "timeout",
+        provider: "direct",
+        status: 504,
+        message: "Article extraction exceeded the request latency budget."
+      });
+    }
+
+    const primaryFailure = selectPrimaryFailure(failures);
+    return {
+      ok: false,
+      error: mapFailureToHttpError(primaryFailure, targetUrl, hostname, failures)
+    };
+  } finally {
+    clearTimeout(budgetTimer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
+  }
+}
+
+export async function fetchSafeProxyImage(
+  rawUrl: unknown,
+  deps?: { httpGet?: HttpGetFn; lookupFn?: LookupAddressFn }
+): Promise<
+  | { ok: true; contentType: string; contentLength?: number; stream: any }
+  | { ok: false; status: number; message: string }
+> {
+  if (!rawUrl || typeof rawUrl !== "string") {
+    return { ok: false, status: 400, message: "Invalid image URL" };
+  }
+
+  const imageUrl = rawUrl.replace(/&amp;/g, "&").trim();
+  const httpGet = deps?.httpGet ?? defaultHttpGet;
+  const lookupFn = deps?.lookupFn;
+
+  const check = await assertPublicHttpUrl(imageUrl, lookupFn);
+  if (!check.valid || !check.normalizedUrl) {
+    return { ok: false, status: 400, message: check.error || "Invalid or private image URL" };
+  }
+
+  const parsedUrl = new URL(check.normalizedUrl);
+  const baseHeaders = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+  };
+
+  let response;
+  try {
+    response = await fetchWithSafeRedirects(
+      check.normalizedUrl,
+      {
+        responseType: "stream",
+        timeout: 12000,
+        maxContentLength: MAX_PROXY_IMAGE_BYTES,
+        headers: baseHeaders
+      },
+      httpGet,
+      lookupFn
+    );
+  } catch (firstErr: any) {
+    if (firstErr?.code === "ERR_SSRF_BLOCKED") {
+      return { ok: false, status: 403, message: "Blocked unsafe image redirect target" };
+    }
+    const firstStatus = firstErr?.response?.status;
+    if (firstStatus !== 401 && firstStatus !== 403) {
+      return { ok: false, status: 502, message: "Could not retrieve image" };
+    }
+    try {
+      response = await fetchWithSafeRedirects(
+        check.normalizedUrl,
+        {
+          responseType: "stream",
+          timeout: 12000,
+          maxContentLength: MAX_PROXY_IMAGE_BYTES,
+          headers: {
+            ...baseHeaders,
+            "Referer": `${parsedUrl.origin}/`
+          }
+        },
+        httpGet,
+        lookupFn
+      );
+    } catch (retryErr: any) {
+      if (retryErr?.code === "ERR_SSRF_BLOCKED") {
+        return { ok: false, status: 403, message: "Blocked unsafe image redirect target" };
+      }
+      return { ok: false, status: 502, message: "Could not retrieve image" };
+    }
+  }
+
+  const rawContentType = String(response.headers?.["content-type"] || "");
+  const mimeType = rawContentType.split(";")[0].trim().toLowerCase();
+  if (!mimeType.startsWith("image/")) {
+    if (typeof response.data?.destroy === "function") {
+      response.data.destroy();
+    }
+    return { ok: false, status: 415, message: "Remote resource is not an image" };
+  }
+
+  const rawLength = Number(response.headers?.["content-length"]);
+  if (Number.isFinite(rawLength) && rawLength > MAX_PROXY_IMAGE_BYTES) {
+    if (typeof response.data?.destroy === "function") {
+      response.data.destroy();
+    }
+    return { ok: false, status: 413, message: "Image exceeds maximum allowed size" };
+  }
+
+  return {
+    ok: true,
+    contentType: rawContentType,
+    contentLength: Number.isFinite(rawLength) ? rawLength : undefined,
+    stream: response.data
+  };
+}
+
+export function createApp(deps?: {
+  httpGet?: HttpGetFn;
+  lookupFn?: LookupAddressFn;
+  articleCache?: TtlLruCache<ExtractedArticle>;
+  nonSubstackCache?: TtlLruCache<boolean>;
+  articleRateLimiter?: SlidingWindowRateLimiter;
+  imageRateLimiter?: SlidingWindowRateLimiter;
+  budgetMs?: number;
+  trustProxy?: boolean | number | string;
+}) {
+  const app = express();
+  const trustProxy =
+    deps?.trustProxy ??
+    (process.env.TRUST_PROXY === "1" ? 1 : process.env.TRUST_PROXY === "true");
+  if (trustProxy) {
+    app.set("trust proxy", trustProxy);
+  }
   app.use(express.json());
 
-  // Image Proxy Route: streams cross-origin/hotlink-protected images securely
+  const articleCache = deps?.articleCache ?? new TtlLruCache<ExtractedArticle>(200, 20 * 60 * 1000);
+  const nonSubstackCache = deps?.nonSubstackCache ?? new TtlLruCache<boolean>(200, 60 * 60 * 1000);
+  const articleRateLimiter = deps?.articleRateLimiter ?? new SlidingWindowRateLimiter(20, 60_000);
+  const imageRateLimiter = deps?.imageRateLimiter ?? new SlidingWindowRateLimiter(60, 60_000);
+
+  const getClientIp = (req: express.Request): string =>
+    normalizeRateLimitIp(req.ip || req.socket?.remoteAddress || "unknown");
+
+  // Image Proxy Route: streams validated public image URLs with MIME & size enforcement
   app.get("/api/proxy-image", async (req, res) => {
+    const rate = imageRateLimiter.check(getClientIp(req));
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).send("Too many image proxy requests. Please slow down.");
+    }
+
     try {
-      let imageUrl = req.query.url as string;
-      if (!imageUrl || typeof imageUrl !== "string") {
-        return res.status(400).send("Invalid image URL");
+      const result = await fetchSafeProxyImage(req.query.url, deps);
+      if (!("stream" in result)) {
+        return res.status(result.status).send(result.message);
       }
 
-      imageUrl = imageUrl.replace(/&amp;/g, "&").trim();
-      if (!/^https?:\/\//i.test(imageUrl)) {
-        return res.status(400).send("Invalid image protocol");
-      }
-
-      const parsedUrl = new URL(imageUrl);
-
-      // Attempt 1: Fetch with standard browser headers (no referer to prevent hotlink blocks)
-      let response;
-      try {
-        response = await axios.get(imageUrl, {
-          responseType: "stream",
-          timeout: 12000,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-          },
-          maxRedirects: 5,
-          validateStatus: (status) => status >= 200 && status < 400
-        });
-      } catch (firstErr: any) {
-        // Attempt 2: Retry with domain referer if host requires it
-        response = await axios.get(imageUrl, {
-          responseType: "stream",
-          timeout: 12000,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            "Referer": `${parsedUrl.origin}/`
-          },
-          maxRedirects: 5,
-          validateStatus: (status) => status >= 200 && status < 400
-        });
-      }
-
-      const contentType = String(response.headers["content-type"] || "image/jpeg");
-      res.setHeader("Content-Type", contentType);
+      res.setHeader("Content-Type", result.contentType);
       res.setHeader("Cache-Control", "public, max-age=86400, s-maxage=86400");
-      res.setHeader("Access-Control-Allow-Origin", "*");
-      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Security-Policy", "default-src 'none'");
 
-      response.data.pipe(res);
+      let streamedBytes = 0;
+      const stream = result.stream;
+      if (stream && typeof stream.on === "function") {
+        res.on("close", () => {
+          if (!res.writableEnded && typeof stream.destroy === "function") {
+            stream.destroy();
+          }
+        });
+        stream.on("data", (chunk: Buffer | Uint8Array) => {
+          streamedBytes += chunk.length;
+          if (streamedBytes > MAX_PROXY_IMAGE_BYTES) {
+            if (typeof stream.destroy === "function") stream.destroy();
+            res.destroy();
+          }
+        });
+        stream.on("error", () => {
+          if (!res.headersSent) {
+            res.status(502).send("Could not stream image");
+          } else {
+            res.destroy();
+          }
+        });
+        stream.pipe(res);
+      } else {
+        res.send(stream);
+      }
     } catch (err: any) {
       console.warn(`[Reader] Failed to proxy image (${req.query.url}): ${err.message}`);
-      res.status(502).send("Could not retrieve image");
+      if (!res.headersSent) {
+        res.status(502).send("Could not retrieve image");
+      }
     }
   });
 
   // Universal Article Fetch Route
   app.post("/api/fetch-article", async (req, res) => {
-    const { url } = req.body;
-    
-    // 1. URL validation stage
-    const validation = normalizeAndValidateUrl(url);
-    if (!validation.valid || !validation.normalizedUrl) {
-      return res.status(400).json({
-        error: validation.error || "Invalid URL",
-        errorType: validation.errorType || "invalid_url",
-        suggestion: validation.suggestion
+    const rate = articleRateLimiter.check(getClientIp(req));
+    if (!rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retryAfterSec));
+      return res.status(429).json({
+        error: "Rate Limit Exceeded",
+        errorType: "rate_limited",
+        message: "Too many article extraction requests from this IP.",
+        suggestion: `Please wait ${rate.retryAfterSec}s before trying again.`
       });
     }
 
-    const targetUrl = validation.normalizedUrl;
-    const parsedTarget = new URL(targetUrl);
-    const hostname = parsedTarget.hostname.toLowerCase();
-
-    console.log(`[Reader] Processing article: ${targetUrl}`);
-
-    // STAGE A: Native Platform Adapters
-    // 1. Substack (posts under /p/ or substack domains)
-    if (hostname.includes("substack.com") || parsedTarget.pathname.startsWith("/p/")) {
-      const substackResult = await trySubstackExtraction(targetUrl);
-      if (substackResult) {
-        return res.json(substackResult);
+    const clientAbortController = new AbortController();
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientAbortController.abort(new Error("Client disconnected"));
       }
-    }
-
-    // 2. Dev.to
-    if (hostname.includes("dev.to")) {
-      const devToResult = await tryDevToExtraction(targetUrl);
-      if (devToResult) {
-        return res.json(devToResult);
-      }
-    }
-
-    // 3. Medium & Medium publications
-    const isMediumDomain = hostname.includes("medium.com") || 
-                           hostname.endsWith(".pub") || 
-                           hostname.includes("towardsdatascience.com") ||
-                           hostname.includes("betterprogramming.pub");
-    if (isMediumDomain) {
-      const mediumRssResult = await tryMediumRssExtraction(targetUrl);
-      if (mediumRssResult) {
-        return res.json(mediumRssResult);
-      }
-    }
-
-    // STAGE B: Universal Direct Fetch & Parse
-    let htmlData = "";
-    let initialErrorStatus: number | null = null;
-    let initialErrorMessage = "";
-
-    try {
-      const response = await axios.get(targetUrl, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-          "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
-          "Accept-Language": "en-US,en;q=0.9",
-          "Referer": "https://t.co/",
-          "Sec-Ch-Ua": '"Chromium";v="126", "Not.A/Brand";v="24", "Google Chrome";v="126"',
-          "Sec-Ch-Ua-Mobile": "?0",
-          "Sec-Ch-Ua-Platform": '"Windows"',
-          "Sec-Fetch-Dest": "document",
-          "Sec-Fetch-Mode": "navigate",
-          "Sec-Fetch-Site": "cross-site",
-          "Upgrade-Insecure-Requests": "1"
-        },
-        timeout: 9000,
-        maxRedirects: 5,
-        responseType: "text",
-        validateStatus: (status) => status >= 200 && status < 400
-      });
-
-      htmlData = typeof response.data === "string" ? response.data : String(response.data);
-
-      const rawContentType = response.headers["content-type"];
-      const contentType = typeof rawContentType === "string" ? rawContentType : String(rawContentType || "");
-      if (contentType && !contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
-        return res.status(415).json({
-          error: "Unsupported Content Type",
-          errorType: "parse_error",
-          message: `The URL points to non-HTML content (${contentType.split(";")[0]}).`,
-          suggestion: "Please enter a link to a readable text web page rather than a media file or raw API endpoint."
-        });
-      }
-
-      // Check for Cloudflare / anti-bot challenge signatures
-      const isCloudflareChallenge = 
-        htmlData.includes("challenges.cloudflare.com") || 
-        htmlData.includes("Attention Required! | Cloudflare") || 
-        (htmlData.includes("Just a moment...") && htmlData.includes("Cloudflare"));
-
-      if (isCloudflareChallenge) {
-        throw new Error("Direct fetch hit anti-bot challenge (Cloudflare)");
-      }
-    } catch (directError: any) {
-      initialErrorStatus = directError.response?.status || null;
-      initialErrorMessage = directError.message || "";
-      console.warn(`[Reader] Direct fetch failed for ${targetUrl} (${initialErrorStatus || directError.code || directError.message}). Attempting bypass fallbacks...`);
-
-      // STAGE C: Fallback A — Headless Jina Reader Proxy (handles Cloudflare, Paywalls, JS SPAs)
-      const jinaResult = await tryJinaReaderFallback(targetUrl);
-      if (jinaResult) {
-        return res.json(jinaResult);
-      }
-
-      // STAGE D: Fallback B — Internet Archive Mirror
-      try {
-        const archiveUrl = `https://web.archive.org/web/2/${targetUrl}`;
-        const archiveResponse = await axios.get(archiveUrl, { 
-          timeout: 10000,
-          headers: {
-            "User-Agent": "Mozilla/5.0 (compatible; CleanWebReader/2.0)"
-          }
-        });
-
-        if (archiveResponse.data && typeof archiveResponse.data === "string" && archiveResponse.data.length > 500) {
-          htmlData = archiveResponse.data;
-          console.log(`[Reader] Successfully recovered article via Web Archive mirror!`);
-        } else {
-          throw new Error("Empty archive response");
-        }
-      } catch (archiveError: any) {
-        console.error(`[Reader] All fallbacks failed for ${targetUrl}:`, archiveError.message);
-
-        if (initialErrorStatus === 403 || initialErrorStatus === 401 || initialErrorMessage.includes("challenge") || isMediumDomain) {
-          return res.status(403).json({
-            error: "Access Restricted by Publisher",
-            errorType: "blocked",
-            message: `The website at "${parsedTarget.hostname}" denied automated access (HTTP ${initialErrorStatus || 403}). It is protected by anti-bot verification or a subscriber paywall.`,
-            suggestion: "This publication requires user credentials or restricts reader bots. You can view the story directly in your web browser."
-          });
-        }
-
-        if (initialErrorStatus === 404) {
-          return res.status(404).json({
-            error: "Article Not Found (404)",
-            errorType: "not_found",
-            message: `The page at "${targetUrl}" was not found on the host server.`,
-            suggestion: "The article may have been unpublished, moved to a new URL, or the link has a typo."
-          });
-        }
-
-        if (initialErrorStatus === 429) {
-          return res.status(429).json({
-            error: "Rate Limit Exceeded",
-            errorType: "blocked",
-            message: `The website at "${parsedTarget.hostname}" is temporarily throttling requests.`,
-            suggestion: "Too many requests were made to this domain. Please wait a few moments before trying again."
-          });
-        }
-
-        if (directError.code === "ENOTFOUND") {
-          return res.status(502).json({
-            error: "Website Domain Not Found",
-            errorType: "network_error",
-            message: `Unable to locate the domain "${parsedTarget.hostname}". The server does not exist or DNS lookup failed.`,
-            suggestion: "Please check for spelling errors in the domain name."
-          });
-        }
-
-        if (directError.code === "ECONNABORTED" || directError.code === "ETIMEDOUT") {
-          return res.status(504).json({
-            error: "Connection Timed Out",
-            errorType: "timeout",
-            message: `The server at "${parsedTarget.hostname}" took too long to respond (timed out).`,
-            suggestion: "The site may be under heavy load or unresponsive. Check your connection or try again shortly."
-          });
-        }
-
-        return res.status(500).json({
-          error: "Unable to Fetch Article",
-          errorType: "network_error",
-          message: directError.message || "Failed to establish a connection to the website.",
-          suggestion: "Please confirm that the link is correct and accessible publicly."
-        });
-      }
-    }
-
-    // STAGE E: Extract content with Mozilla Readability (First Choice)
-    const readabilityResult = runMozillaReadability(htmlData, targetUrl);
-    if (readabilityResult) {
-      return res.json(readabilityResult);
-    }
-
-    // STAGE F: Extract content with Cheerio Semantic Fallback (Second Choice)
-    const cheerioResult = runCheerioExtraction(htmlData, targetUrl);
-    if (cheerioResult) {
-      return res.json(cheerioResult);
-    }
-
-    // STAGE G: If HTML was downloaded but yielded < 25 words (likely a client-rendered JS app), query Jina Reader
-    console.log(`[Reader] Static HTML yielded insufficient text; attempting Jina Reader for dynamic/SPA page...`);
-    const jinaFinalFallback = await tryJinaReaderFallback(targetUrl);
-    if (jinaFinalFallback) {
-      return res.json(jinaFinalFallback);
-    }
-
-    return res.status(422).json({
-      error: "Content Parsing Failed",
-      errorType: "parse_error",
-      message: "The page was reached, but no readable article text could be extracted.",
-      suggestion: "This page may be an interactive Single-Page App requiring client-side login, an empty index page, or media-only content."
     });
+
+    const result = await extractArticlePipeline(req.body?.url, {
+      httpGet: deps?.httpGet,
+      lookupFn: deps?.lookupFn,
+      cache: articleCache,
+      nonSubstackCache,
+      budgetMs: deps?.budgetMs,
+      forceRefresh: Boolean(req.body?.forceRefresh),
+      signal: clientAbortController.signal
+    });
+    if (res.writableEnded) return;
+    if ("article" in result) {
+      return res.json(result.article);
+    }
+    return res.status(result.error.status).json(result.error.body);
   });
+
+  return app;
+}
+
+async function startServer() {
+  if (process.argv.includes("--prod")) {
+    process.env.NODE_ENV = "production";
+  }
+  const app = createApp();
+  const PORT = 3000;
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: "spa",
+      appType: "spa"
     });
     app.use(vite.middlewares);
   } else {
@@ -969,4 +1341,12 @@ async function startServer() {
   });
 }
 
-startServer();
+const isDirectRun =
+  typeof process !== "undefined" &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  /server\.(ts|js|cjs|mjs)$/i.test(process.argv[1]);
+
+if (isDirectRun) {
+  startServer();
+}

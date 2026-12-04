@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { LibraryViewMode, SavedArticle } from '../types';
 
-interface RecentArticlesProps {
+interface SavedLibraryProps {
   articles: SavedArticle[];
   viewMode: LibraryViewMode;
   onChangeViewMode: (mode: LibraryViewMode) => void;
@@ -48,17 +48,18 @@ function extractSourceLabel(article: SavedArticle): string {
   return 'Web Article';
 }
 
-export function RecentArticles({
+export function SavedLibrary({
   articles,
   viewMode,
   onChangeViewMode,
   onSelectArticle,
   onDeleteArticle,
   onClearAll,
-}: RecentArticlesProps) {
+}: SavedLibraryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSource, setSelectedSource] = useState<string>('all');
   const [confirmClear, setConfirmClear] = useState(false);
+  const [proxiedImages, setProxiedImages] = useState<Record<string, boolean>>({});
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   // Build unique list of publications for source filtering
@@ -97,22 +98,26 @@ export function RecentArticles({
     });
   }, [articles, searchQuery, activeSource]);
 
-  const handleImageError = (id: string) => {
-    setBrokenImages((prev) => ({ ...prev, [id]: true }));
+  const handleImageError = (id: string, imageUrl: string) => {
+    if (!proxiedImages[id] && imageUrl && !imageUrl.includes('/api/proxy-image')) {
+      setProxiedImages((prev) => ({ ...prev, [id]: true }));
+    } else {
+      setBrokenImages((prev) => ({ ...prev, [id]: true }));
+    }
   };
 
   if (!articles || articles.length === 0) {
     return (
       <section id="library" className="w-full pt-12 border-t border-hairline">
         <div className="flex items-baseline justify-between mb-6">
-          <h2 className="font-heading text-2xl font-semibold tracking-tight text-ink">
+          <h2 className="font-heading text-2xl font-medium text-ink">
             Saved Library
           </h2>
           <span className="text-xs text-ink-muted tabular-nums">0 articles offline</span>
         </div>
         <div className="rounded-xl border border-hairline bg-surface px-6 py-10 text-center">
           <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-subtle text-ink-secondary mb-3">
-            <BookOpen size={18} strokeWidth={1.75} />
+            <BookOpen size={16} strokeWidth={1.5} />
           </div>
           <p className="text-sm font-medium text-ink mb-1">Your offline reading shelf is empty</p>
           <p className="text-sm text-ink-secondary max-w-md mx-auto">
@@ -129,7 +134,7 @@ export function RecentArticles({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
         <div>
           <div className="flex items-baseline gap-3">
-            <h2 className="font-heading text-2xl font-semibold tracking-tight text-ink">
+            <h2 className="font-heading text-2xl font-medium text-ink">
               Saved Library
             </h2>
             <span className="text-xs text-ink-muted tabular-nums">
@@ -141,18 +146,19 @@ export function RecentArticles({
         </div>
 
         {/* Controls: Search + View Mode + Safe Clear */}
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           {/* Search Input */}
           <div className="relative flex-1 sm:flex-initial sm:w-60">
             <Search
               size={14}
+              strokeWidth={1.5}
               className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-muted pointer-events-none"
             />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search saved articles..."
+              placeholder="Search library"
               aria-label="Search saved articles"
               className="w-full h-9 pl-8 pr-7 text-xs rounded-lg bg-surface border border-hairline text-ink placeholder:text-ink-muted focus:border-accent focus:outline-none transition-colors"
             />
@@ -161,9 +167,9 @@ export function RecentArticles({
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-ink-muted hover:text-ink cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-ink-muted hover:text-ink cursor-pointer"
               >
-                <X size={13} />
+                <X size={14} strokeWidth={1.5} />
               </button>
             )}
           </div>
@@ -179,13 +185,13 @@ export function RecentArticles({
               onClick={() => onChangeViewMode('grid')}
               aria-label="Grid view"
               aria-pressed={viewMode === 'grid'}
-              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-3 inline-flex items-center gap-2 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'grid'
                   ? 'bg-surface text-ink shadow-2xs'
                   : 'text-ink-secondary hover:text-ink'
               }`}
             >
-              <LayoutGrid size={13} />
+              <LayoutGrid size={14} strokeWidth={1.5} />
               <span className="hidden md:inline">Grid</span>
             </button>
             <button
@@ -193,20 +199,20 @@ export function RecentArticles({
               onClick={() => onChangeViewMode('list')}
               aria-label="List view"
               aria-pressed={viewMode === 'list'}
-              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              className={`h-8 px-3 inline-flex items-center gap-2 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 viewMode === 'list'
                   ? 'bg-surface text-ink shadow-2xs'
                   : 'text-ink-secondary hover:text-ink'
               }`}
             >
-              <List size={13} />
+              <List size={14} strokeWidth={1.5} />
               <span className="hidden md:inline">List</span>
             </button>
           </div>
 
           {/* Safe Two-Step Clear History */}
           {confirmClear ? (
-            <div className="inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border border-[color:var(--status-danger-border)] bg-[color:var(--status-danger-bg)] text-xs">
+            <div className="inline-flex items-center gap-2 h-9 px-3 rounded-lg border border-[color:var(--status-danger-border)] bg-[color:var(--status-danger-bg)] text-xs">
               <span className="text-[color:var(--status-danger)] font-medium whitespace-nowrap">
                 Clear all?
               </span>
@@ -216,14 +222,14 @@ export function RecentArticles({
                   onClearAll();
                   setConfirmClear(false);
                 }}
-                className="px-2 py-0.5 rounded font-semibold text-[color:var(--status-danger)] hover:underline cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 rounded font-medium text-[color:var(--status-danger)] hover:underline cursor-pointer whitespace-nowrap"
               >
                 Confirm
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmClear(false)}
-                className="px-1.5 py-0.5 rounded text-ink-secondary hover:text-ink cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 rounded text-ink-secondary hover:text-ink cursor-pointer whitespace-nowrap"
               >
                 Cancel
               </button>
@@ -232,10 +238,10 @@ export function RecentArticles({
             <button
               type="button"
               onClick={() => setConfirmClear(true)}
-              className="h-9 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-transparent text-xs font-medium text-ink-muted hover:text-[color:var(--status-danger)] hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
+              className="h-9 px-3 inline-flex items-center gap-2 rounded-lg border border-transparent text-xs font-medium text-ink-muted hover:text-[color:var(--status-danger)] hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
               title="Clear all saved articles"
             >
-              <Trash2 size={13} />
+              <Trash2 size={14} strokeWidth={1.5} />
               <span className="hidden sm:inline">Clear</span>
             </button>
           )}
@@ -297,7 +303,7 @@ export function RecentArticles({
               setSearchQuery('');
               setSelectedSource('all');
             }}
-            className="px-3.5 py-2 rounded-lg text-xs font-medium bg-subtle text-ink hover:bg-hairline transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-lg text-xs font-medium bg-subtle text-ink hover:bg-hairline transition-colors cursor-pointer"
           >
             Reset filters
           </button>
@@ -328,19 +334,23 @@ export function RecentArticles({
                   {hasImage && (
                     <div className="aspect-[16/9] w-full bg-subtle overflow-hidden border-b border-hairline">
                       <img
-                        src={item.image}
+                        src={
+                          proxiedImages[item.id]
+                            ? `/api/proxy-image?url=${encodeURIComponent(item.image)}`
+                            : item.image
+                        }
                         alt=""
                         referrerPolicy="no-referrer"
                         loading="lazy"
-                        onError={() => handleImageError(item.id)}
-                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+                        onError={() => handleImageError(item.id, item.image)}
+                        className="w-full h-full object-cover"
                       />
                     </div>
                   )}
 
                   <div className="p-5">
                     {/* Unboxed Metadata Line */}
-                    <div className="flex items-center gap-1.5 text-xs text-ink-muted mb-2.5 truncate">
+                    <div className="flex items-center gap-2 text-xs text-ink-muted mb-2 truncate">
                       <span className="font-medium text-accent truncate">{source}</span>
                       <span aria-hidden="true">·</span>
                       <span className="shrink-0 tabular-nums">
@@ -349,7 +359,7 @@ export function RecentArticles({
                     </div>
 
                     {/* Title */}
-                    <h3 className="font-heading font-semibold text-[17px] leading-snug text-ink group-hover:text-accent transition-colors line-clamp-2 mb-2">
+                    <h3 className="font-heading font-medium text-[17px] leading-snug text-ink group-hover:text-accent transition-colors line-clamp-2 mb-2">
                       {item.title}
                     </h3>
 
@@ -363,8 +373,8 @@ export function RecentArticles({
                 </div>
 
                 {/* Footer Row */}
-                <div className="px-5 py-3.5 border-t border-hairline/70 flex items-center justify-between gap-2 text-xs text-ink-muted">
-                  <div className="flex items-center gap-1.5 tabular-nums truncate">
+                <div className="px-5 py-3 border-t border-hairline/70 flex items-center justify-between gap-2 text-xs text-ink-muted">
+                  <div className="flex items-center gap-2 tabular-nums truncate">
                     {item.readingTime && <span>{item.readingTime} min read</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
@@ -376,15 +386,15 @@ export function RecentArticles({
                       onClick={(e) => onDeleteArticle(item.id, e)}
                       aria-label={`Remove ${item.title} from library`}
                       title="Remove from library"
-                      className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-all cursor-pointer"
+                      className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
                     >
-                      <Trash2 size={13} />
+                      <Trash2 size={14} strokeWidth={1.5} />
                     </button>
                     <span
                       aria-hidden="true"
                       className="p-1 text-ink-muted group-hover:text-accent transition-colors"
                     >
-                      <ArrowUpRight size={15} />
+                      <ArrowUpRight size={16} strokeWidth={1.5} />
                     </span>
                   </div>
                 </div>
@@ -423,13 +433,13 @@ export function RecentArticles({
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{formatRelativeTime(item.savedAt)}</span>
                   </div>
-                  <h3 className="font-heading font-semibold text-base text-ink group-hover:text-accent transition-colors truncate">
+                  <h3 className="font-heading font-medium text-base text-ink group-hover:text-accent transition-colors truncate">
                     {item.title}
                   </h3>
                 </div>
 
                 <div className="flex items-center gap-3 shrink-0">
-                  <div className="hidden sm:flex items-center gap-1.5 text-xs text-ink-muted tabular-nums">
+                  <div className="hidden sm:flex items-center gap-2 text-xs text-ink-muted tabular-nums">
                     {item.readingTime && <span>{item.readingTime} min</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
@@ -439,12 +449,13 @@ export function RecentArticles({
                     onClick={(e) => onDeleteArticle(item.id, e)}
                     aria-label={`Remove ${item.title} from library`}
                     title="Remove from library"
-                    className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-all cursor-pointer"
+                    className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
                   >
-                    <Trash2 size={14} />
+                    <Trash2 size={14} strokeWidth={1.5} />
                   </button>
                   <ArrowUpRight
                     size={16}
+                    strokeWidth={1.5}
                     className="text-ink-muted group-hover:text-accent transition-colors"
                   />
                 </div>

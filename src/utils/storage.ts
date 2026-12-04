@@ -1,6 +1,12 @@
 import { ArticleData, LibraryViewMode, ReaderPreferences, SavedArticle } from "../types";
+import { normalizeUrlForCache } from "../../shared/urlNormalize";
+
+export { normalizeUrlForCache };
 
 const STORAGE_KEY = "clean_web_reader_saved_articles_v1";
+const IDB_NAME = "read_in_peace_db";
+const IDB_VERSION = 1;
+const IDB_STORE = "articles";
 const PREFS_STORAGE_KEY = "read_in_peace_preferences_v1";
 const VIEW_MODE_KEY = "read_in_peace_library_view_v1";
 const MAX_SAVED_ARTICLES = 25;
@@ -95,30 +101,6 @@ export function saveLibraryViewMode(mode: LibraryViewMode): void {
 }
 
 /**
- * Normalizes a URL for comparison (removes trailing slashes, fragments, and common query trackers).
- */
-export function normalizeUrlForCache(rawUrl?: string): string {
-  if (!rawUrl || typeof rawUrl !== "string") return "";
-  try {
-    const parsed = new URL(rawUrl);
-    const params = new URLSearchParams(parsed.search);
-    const trackingParams = [
-      "utm_source", "utm_medium", "utm_campaign", "utm_term",
-      "utm_content", "ref", "source", "gi", "sk"
-    ];
-    trackingParams.forEach((p) => params.delete(p));
-
-    const cleanSearch = params.toString() ? `?${params.toString()}` : "";
-    let cleanPath = parsed.pathname.replace(/\/+$/, "");
-    if (!cleanPath) cleanPath = "/";
-
-    return `${parsed.protocol}//${parsed.host}${cleanPath}${cleanSearch}`.toLowerCase();
-  } catch {
-    return rawUrl.trim().replace(/\/+$/, "").toLowerCase();
-  }
-}
-
-/**
  * Retrieve all saved articles from localStorage.
  */
 export function getSavedArticles(): SavedArticle[] {
@@ -131,9 +113,7 @@ export function getSavedArticles(): SavedArticle[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item): item is SavedArticle => {
-      return Boolean(item && typeof item === "object" && item.title && item.contentHtml);
-    });
+    return parsed.filter(isValidSavedArticle);
   } catch (err) {
     console.warn("[Storage] Failed to read articles from localStorage:", err);
     return [];
@@ -146,21 +126,8 @@ export function getSavedArticles(): SavedArticle[] {
  */
 export function saveArticleToStorage(article: ArticleData): SavedArticle {
   const currentList = getSavedArticles();
-  const normalizedNew = normalizeUrlForCache(article.url);
-  const id = article.url ? normalizedNew : `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-
-  const savedItem: SavedArticle = {
-    ...article,
-    id,
-    savedAt: Date.now()
-  };
-
-  const remaining = currentList.filter((item) => {
-    if (article.url && item.url) {
-      return normalizeUrlForCache(item.url) !== normalizedNew;
-    }
-    return item.id !== id && item.title !== article.title;
-  });
+  const { savedItem, normalizedNew } = buildSavedArticleItem(article);
+  const remaining = currentList.filter((item) => !isDuplicateArticle(item, article, savedItem.id, normalizedNew));
 
   let updatedList = [savedItem, ...remaining].slice(0, MAX_SAVED_ARTICLES);
 
@@ -180,16 +147,6 @@ export function saveArticleToStorage(article: ArticleData): SavedArticle {
 }
 
 /**
- * Find a previously saved article by its URL.
- */
-export function findSavedArticleByUrl(url: string): SavedArticle | null {
-  if (!url) return null;
-  const list = getSavedArticles();
-  const target = normalizeUrlForCache(url);
-  return list.find((item) => item.url && normalizeUrlForCache(item.url) === target) || null;
-}
-
-/**
  * Delete a specific article by its ID or URL.
  */
 export function deleteSavedArticle(idOrUrl: string): SavedArticle[] {
@@ -197,12 +154,7 @@ export function deleteSavedArticle(idOrUrl: string): SavedArticle[] {
 
   const list = getSavedArticles();
   const targetNorm = normalizeUrlForCache(idOrUrl);
-
-  const updated = list.filter((item) => {
-    if (item.id === idOrUrl) return false;
-    if (item.url && normalizeUrlForCache(item.url) === targetNorm) return false;
-    return true;
-  });
+  const updated = list.filter((item) => !matchesIdOrUrl(item, idOrUrl, targetNorm));
 
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
@@ -222,5 +174,250 @@ export function clearAllSavedArticles(): void {
     window.localStorage.removeItem(STORAGE_KEY);
   } catch (err) {
     console.warn("[Storage] Failed to clear articles from localStorage:", err);
+  }
+}
+
+export function isValidSavedArticle(item: unknown): item is SavedArticle {
+  if (!item || typeof item !== "object") return false;
+  const candidate = item as Partial<SavedArticle>;
+  if (typeof candidate.id !== "string" || !candidate.id.trim()) return false;
+  if (typeof candidate.title !== "string" || !candidate.title.trim()) return false;
+  if (typeof candidate.contentHtml !== "string" || !candidate.contentHtml.trim()) return false;
+  if (candidate.author !== undefined && typeof candidate.author !== "string") return false;
+  if (candidate.url !== undefined && typeof candidate.url !== "string") return false;
+  if (candidate.image !== undefined && typeof candidate.image !== "string") return false;
+  if (candidate.publishedAt !== undefined && typeof candidate.publishedAt !== "string") return false;
+  return true;
+}
+
+function isDuplicateArticle(
+  existing: SavedArticle,
+  incoming: ArticleData,
+  incomingId: string,
+  normalizedNew: string
+): boolean {
+  if (incoming.url && existing.url) {
+    return normalizeUrlForCache(existing.url) === normalizedNew;
+  }
+  return existing.id === incomingId || existing.title === incoming.title;
+}
+
+function matchesIdOrUrl(item: SavedArticle, idOrUrl: string, targetNorm: string): boolean {
+  if (item.id === idOrUrl) return true;
+  return Boolean(item.url && normalizeUrlForCache(item.url) === targetNorm);
+}
+
+function sortArticlesDesc(articles: SavedArticle[]): SavedArticle[] {
+  return [...articles].sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+}
+
+function buildSavedArticleItem(article: ArticleData): { savedItem: SavedArticle; normalizedNew: string } {
+  const normalizedNew = normalizeUrlForCache(article.url);
+  const id = article.url ? normalizedNew : `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  return {
+    normalizedNew,
+    savedItem: {
+      ...article,
+      id,
+      savedAt: Date.now()
+    }
+  };
+}
+
+function requestToPromise<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB request failed"));
+  });
+}
+
+function txDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("IndexedDB transaction failed"));
+    tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
+  });
+}
+
+async function openArticlesDb(idbFactory?: IDBFactory): Promise<IDBDatabase | null> {
+  const factory =
+    idbFactory ?? (typeof window !== "undefined" && "indexedDB" in window ? window.indexedDB : undefined);
+  if (!factory) return null;
+
+  return new Promise((resolve) => {
+    try {
+      const req = factory.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          const store = db.createObjectStore(IDB_STORE, { keyPath: "id" });
+          store.createIndex("savedAt", "savedAt", { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => {
+        console.warn("[Storage] Failed to open IndexedDB, falling back to localStorage:", req.error);
+        resolve(null);
+      };
+      req.onblocked = () => {
+        console.warn("[Storage] IndexedDB open blocked, falling back to localStorage.");
+        resolve(null);
+      };
+    } catch (err) {
+      console.warn("[Storage] IndexedDB unavailable, falling back to localStorage:", err);
+      resolve(null);
+    }
+  });
+}
+
+async function readAllFromDb(db: IDBDatabase): Promise<SavedArticle[]> {
+  const tx = db.transaction(IDB_STORE, "readonly");
+  const store = tx.objectStore(IDB_STORE);
+  const rawItems = await requestToPromise(store.getAll());
+  const valid = Array.isArray(rawItems) ? rawItems.filter(isValidSavedArticle) : [];
+  return sortArticlesDesc(valid);
+}
+
+/**
+ * Initialize IndexedDB article storage and run one-time migration from legacy localStorage.
+ */
+export async function initSavedArticlesStore(idbFactory?: IDBFactory): Promise<SavedArticle[]> {
+  const legacyArticles = getSavedArticles();
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    return sortArticlesDesc(legacyArticles);
+  }
+
+  try {
+    const existing = await readAllFromDb(db);
+
+    if (legacyArticles.length > 0) {
+      const existingKeys = new Set<string>();
+      for (const item of existing) {
+        existingKeys.add(item.id);
+        if (item.url) existingKeys.add(normalizeUrlForCache(item.url));
+      }
+
+      const toMigrate = legacyArticles.filter((item) => {
+        if (!isValidSavedArticle(item)) return false;
+        if (existingKeys.has(item.id)) return false;
+        if (item.url && existingKeys.has(normalizeUrlForCache(item.url))) return false;
+        return true;
+      });
+
+      if (toMigrate.length > 0) {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        const store = tx.objectStore(IDB_STORE);
+        for (const item of toMigrate) {
+          store.put(item);
+        }
+        await txDone(tx);
+      }
+
+      clearAllSavedArticles();
+    }
+
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] IndexedDB init/migration error, using localStorage fallback:", err);
+    return sortArticlesDesc(legacyArticles);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Save or update an article in IndexedDB (with localStorage fallback) and return updated sorted list.
+ */
+export async function saveArticleToDb(
+  article: ArticleData,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    saveArticleToStorage(article);
+    return sortArticlesDesc(getSavedArticles());
+  }
+
+  try {
+    const { savedItem, normalizedNew } = buildSavedArticleItem(article);
+    const existing = await readAllFromDb(db);
+    const duplicateIds = existing
+      .filter((item) => isDuplicateArticle(item, article, savedItem.id, normalizedNew))
+      .map((item) => item.id)
+      .filter((id) => id !== savedItem.id);
+
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    const store = tx.objectStore(IDB_STORE);
+    for (const dupId of duplicateIds) {
+      store.delete(dupId);
+    }
+    store.put(savedItem);
+    await txDone(tx);
+
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] Failed to save article to IndexedDB, falling back to localStorage:", err);
+    saveArticleToStorage(article);
+    return sortArticlesDesc(getSavedArticles());
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Delete a specific saved article from IndexedDB (with localStorage fallback).
+ */
+export async function deleteSavedArticleFromDb(
+  idOrUrl: string,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  deleteSavedArticle(idOrUrl);
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    return getSavedArticles();
+  }
+
+  try {
+    const existing = await readAllFromDb(db);
+    const targetNorm = normalizeUrlForCache(idOrUrl);
+    const idsToDelete = existing
+      .filter((item) => matchesIdOrUrl(item, idOrUrl, targetNorm))
+      .map((item) => item.id);
+
+    if (idsToDelete.length > 0) {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      for (const id of idsToDelete) {
+        store.delete(id);
+      }
+      await txDone(tx);
+    }
+
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] Failed to delete article from IndexedDB:", err);
+    return deleteSavedArticle(idOrUrl);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Clear all saved articles from IndexedDB and legacy localStorage.
+ */
+export async function clearAllSavedArticlesFromDb(idbFactory?: IDBFactory): Promise<void> {
+  clearAllSavedArticles();
+  const db = await openArticlesDb(idbFactory);
+  if (!db) return;
+
+  try {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).clear();
+    await txDone(tx);
+  } catch (err) {
+    console.warn("[Storage] Failed to clear articles from IndexedDB:", err);
+  } finally {
+    db.close();
   }
 }

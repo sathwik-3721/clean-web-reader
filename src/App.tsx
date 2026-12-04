@@ -9,14 +9,15 @@ import {
   SavedArticle,
   TocHeading,
 } from './types';
-import { URLInput } from './components/URLInput';
+import { HomeView } from './components/HomeView';
 import { ReaderToolbar } from './components/ReaderToolbar';
 import { ArticleReader } from './components/ArticleReader';
 import {
   getSavedArticles,
-  saveArticleToStorage,
-  deleteSavedArticle,
-  clearAllSavedArticles,
+  initSavedArticlesStore,
+  saveArticleToDb,
+  deleteSavedArticleFromDb,
+  clearAllSavedArticlesFromDb,
   normalizeUrlForCache,
   getReaderPreferences,
   saveReaderPreferences,
@@ -49,13 +50,24 @@ export default function App() {
   const [showCompactTitle, setShowCompactTitle] = useState<boolean>(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
-  // Saved articles from localStorage
+  // Saved articles (migrated & persisted in IndexedDB with synchronous localStorage seed)
   const [savedArticles, setSavedArticles] = useState<SavedArticle[]>(() =>
     getSavedArticles()
   );
 
+  useEffect(() => {
+    let active = true;
+    initSavedArticlesStore().then((articles) => {
+      if (active) setSavedArticles(articles);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeFetchControllerRef = useRef<AbortController | null>(null);
 
   // Sync theme to document root (`data-theme` and `.dark` class) and persist preferences
   useEffect(() => {
@@ -127,6 +139,11 @@ export default function App() {
   }, []);
 
   const fetchArticle = async (url: string, forceNetwork = false) => {
+    if (activeFetchControllerRef.current) {
+      activeFetchControllerRef.current.abort();
+      activeFetchControllerRef.current = null;
+    }
+
     const normalizedInput = normalizeUrlForCache(url);
     const cachedItem = !forceNetwork
       ? savedArticles.find(
@@ -135,32 +152,24 @@ export default function App() {
       : null;
 
     if (cachedItem) {
-      saveArticleToStorage(cachedItem);
-      setSavedArticles(getSavedArticles());
+      void saveArticleToDb(cachedItem).then(setSavedArticles);
       openArticleView(cachedItem, true);
       return;
     }
+
+    const controller = new AbortController();
+    activeFetchControllerRef.current = controller;
 
     setIsFromCache(false);
     setStatus('loading');
     setAppError(null);
 
     setLoadingStage({
-      stage: 'validating',
-      step: 1,
-      totalSteps: 4,
-      label: 'Validating URL...',
-      description: 'Checking link syntax and web address validity...',
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 180));
-
-    setLoadingStage({
       stage: 'fetching',
       step: 2,
       totalSteps: 4,
-      label: 'Fetching article...',
-      description: 'Connecting to host server and downloading web page...',
+      label: 'Fetching article',
+      description: 'Connecting to host server and downloading web page',
     });
 
     if (timerRef.current) clearTimeout(timerRef.current);
@@ -170,40 +179,40 @@ export default function App() {
         return {
           ...prev,
           description:
-            'Direct server slow or restricting bots; querying public web archive mirror...',
+            'Direct server slow or restricting bots; querying public web archive mirror',
         };
       });
     }, 2200);
 
     try {
-      const response = await axios.post('/api/fetch-article', { url });
+      const response = await axios.post(
+        '/api/fetch-article',
+        {
+          url,
+          forceRefresh: forceNetwork,
+        },
+        { signal: controller.signal }
+      );
 
+      if (controller.signal.aborted) return;
       if (timerRef.current) clearTimeout(timerRef.current);
-
-      setLoadingStage({
-        stage: 'parsing',
-        step: 3,
-        totalSteps: 4,
-        label: 'Parsing content...',
-        description: 'Analyzing article structure and stripping advertisements & trackers...',
-      });
-
-      await new Promise((resolve) => setTimeout(resolve, 260));
 
       setLoadingStage({
         stage: 'rendering',
         step: 4,
         totalSteps: 4,
-        label: 'Preparing reading view...',
-        description: 'Formatting editorial typography and saving an offline copy...',
+        label: 'Preparing reading view',
+        description: 'Formatting editorial typography and saving an offline copy',
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 200));
-
-      saveArticleToStorage(response.data);
-      setSavedArticles(getSavedArticles());
+      const updatedList = await saveArticleToDb(response.data);
+      if (controller.signal.aborted) return;
+      setSavedArticles(updatedList);
       openArticleView(response.data, false);
     } catch (error: any) {
+      if (axios.isCancel(error) || controller.signal.aborted) {
+        return;
+      }
       if (timerRef.current) clearTimeout(timerRef.current);
       console.error('Fetch article error:', error);
       setStatus('error');
@@ -240,30 +249,33 @@ export default function App() {
   };
 
   const handleSelectRecentArticle = (saved: SavedArticle) => {
-    saveArticleToStorage(saved);
-    setSavedArticles(getSavedArticles());
+    void saveArticleToDb(saved).then(setSavedArticles);
     openArticleView(saved, true);
   };
 
   const handleDeleteRecentArticle = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    const updated = deleteSavedArticle(id);
-    setSavedArticles(updated);
+    setSavedArticles((prev) => prev.filter((item) => item.id !== id));
+    void deleteSavedArticleFromDb(id).then(setSavedArticles);
   };
 
   const handleClearAllRecent = () => {
-    clearAllSavedArticles();
     setSavedArticles([]);
+    void clearAllSavedArticlesFromDb();
   };
 
   const closeReader = () => {
+    if (activeFetchControllerRef.current) {
+      activeFetchControllerRef.current.abort();
+      activeFetchControllerRef.current = null;
+    }
+    if (timerRef.current) clearTimeout(timerRef.current);
     setArticle(null);
     setIsFromCache(false);
     setIsFocusMode(false);
     setStatus('idle');
     setAppError(null);
     setLoadingStage(null);
-    setSavedArticles(getSavedArticles());
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -379,7 +391,7 @@ export default function App() {
           />
         </>
       ) : (
-        <URLInput
+        <HomeView
           onSubmit={fetchArticle}
           isLoading={status === 'loading'}
           loadingStage={loadingStage}
