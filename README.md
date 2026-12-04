@@ -70,6 +70,7 @@ No API keys are required to run the app. Only optional runtime flags are read fr
 ## Documentation
 
 - [Architecture Overview](docs/architecture.md) — Directory structure, extraction pipeline stages, IndexedDB storage, and PWA caching
-- [Cloudflare Deployment Plan](docs/cloudflare-deployment-plan.md) — Cloudflare Containers (`Dockerfile` + Wrangler), Cloudflare Tunnel, and serverless trade-offs
+- [Cloudflare Deployment Plan](docs/cloudflare-deployment-plan.md) — Workers Free (`cf` CLI + `cloudflare.config.ts`) + Workers Static Assets plan for your free account
+- [GitHub Pages Deployment Guide](docs/github-pages-deployment-guide.md) — Static frontend CI/CD workflow (`deploy-pages.yml`), subpath `base`, and `VITE_API_BASE_URL` setup
 - [Security Architecture](docs/security.md) — SSRF DNS-pinning guards, streaming byte/MIME limits, rate limiting, CSP, and DOMPurify rules
 - [Development & Operations](docs/development.md) — Setup scripts, shortcuts, environment flags, and Docker execution
