@@ -1,5 +1,5 @@
 import { ArticleData, LibraryViewMode, ReaderPreferences, SavedArticle } from "../types";
-import { normalizeUrlForCache } from "../../shared/urlNormalize";
+import { normalizeUrlForCache } from "../../../shared/urlNormalize";
 
 export { normalizeUrlForCache };
 
