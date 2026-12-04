@@ -12,7 +12,8 @@ import {
   assertPublicHttpUrl,
   isBlockedOrGateContent,
   isPrivateOrInternalIp,
-  normalizeCacheKey
+  normalizeCacheKey,
+  readHtmlResponseWithGuard
 } from "../server/extractionUtils.ts";
 import {
   createApp,
@@ -1289,4 +1290,124 @@ test("Enhancements Phase 2: plainText extraction, favorite/archive triage flags,
   } finally {
     (globalThis as any).window = prevWindow;
   }
+});
+
+test("Enhancements Phase 3: Stage B stream guard destroys non-HTML streams before buffering and enforces 5 MB cap", async () => {
+  const seenUrls: string[] = [];
+  let nonHtmlDestroyed = false;
+  let nonHtmlReadCalled = false;
+
+  const nonHtmlStream = new Readable({
+    read() {
+      nonHtmlReadCalled = true;
+      this.push(Buffer.from("%PDF-1.7 binary payload"));
+      this.push(null);
+    },
+    destroy(err, cb) {
+      nonHtmlDestroyed = true;
+      cb(err);
+    }
+  });
+
+  const pdfResult = await extractArticlePipeline("https://example.com/report.pdf", {
+    lookupFn: publicLookup,
+    httpGet: async (url, config) => {
+      seenUrls.push(url);
+      assert.equal(config?.responseType, "stream");
+      return {
+        status: 200,
+        headers: { "content-type": "application/pdf" },
+        data: nonHtmlStream
+      };
+    }
+  });
+
+  assert.equal(pdfResult.ok, false);
+  if (!pdfResult.ok) {
+    assert.equal(pdfResult.error.status, 415);
+  }
+  assert.equal(nonHtmlDestroyed, true);
+  assert.equal(nonHtmlReadCalled, false);
+  assert.deepEqual(seenUrls, ["https://example.com/report.pdf"]);
+
+  // Oversized chunked HTML stream (> 5 MB) is destroyed mid-stream and returns 413
+  let oversizedDestroyed = false;
+  let pushedChunks = 0;
+  const oneMbChunk = Buffer.alloc(1024 * 1024, "a");
+  const oversizedStream = new Readable({
+    read() {
+      if (pushedChunks < 6) {
+        pushedChunks++;
+        this.push(oneMbChunk);
+      } else {
+        this.push(null);
+      }
+    },
+    destroy(err, cb) {
+      oversizedDestroyed = true;
+      cb(err);
+    }
+  });
+
+  const bigResult = await extractArticlePipeline("https://example.com/huge-page", {
+    lookupFn: publicLookup,
+    httpGet: async () => ({
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      data: oversizedStream
+    })
+  });
+
+  assert.equal(bigResult.ok, false);
+  if (!bigResult.ok) {
+    assert.equal(bigResult.error.status, 413);
+  }
+  assert.equal(oversizedDestroyed, true);
+
+  // Valid streamed HTML chunks assemble and parse cleanly
+  const validStream = Readable.from([
+    Buffer.from("<!doctype html><html><head><title>Streamed Essay</title></head><body><article>"),
+    Buffer.from("<h1>Streamed Essay</h1><p>" + "calm ".repeat(60) + "</p></article></body></html>")
+  ]);
+
+  const okStreamResult = await extractArticlePipeline("https://example.com/stream-ok", {
+    lookupFn: publicLookup,
+    httpGet: async () => ({
+      status: 200,
+      headers: { "content-type": "text/html; charset=utf-8" },
+      data: validStream
+    })
+  });
+
+  assert.equal(okStreamResult.ok, true);
+  if (okStreamResult.ok) {
+    assert.equal(okStreamResult.article.title, "Streamed Essay");
+    assert.ok(okStreamResult.article.wordCount >= 60);
+  }
+
+  // Content-Length > maxBytes rejects immediately before consuming stream
+  let headerCapDestroyed = false;
+  const headerCapStream = new Readable({
+    read() {
+      this.push("never read");
+      this.push(null);
+    },
+    destroy(err, cb) {
+      headerCapDestroyed = true;
+      cb(err);
+    }
+  });
+  const headerGuard = await readHtmlResponseWithGuard(
+    {
+      status: 200,
+      headers: { "content-type": "text/html", "content-length": "99999999" },
+      data: headerCapStream
+    },
+    5 * 1024 * 1024
+  );
+  assert.equal(headerGuard.ok, false);
+  if (!headerGuard.ok) {
+    assert.equal(headerGuard.error.status, 413);
+  }
+  assert.equal(headerCapDestroyed, true);
 });
