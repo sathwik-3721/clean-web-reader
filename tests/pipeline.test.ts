@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import { Duplex, Readable } from "node:stream";
 import { JSDOM } from "jsdom";
 import createDOMPurify from "dompurify";
@@ -16,6 +19,8 @@ import {
   readHtmlResponseWithGuard
 } from "../server/extractionUtils.ts";
 import {
+  buildDocumentCsp,
+  computeInlineScriptHashes,
   createApp,
   extractArticlePipeline,
   fetchSafeProxyImage,
@@ -806,12 +811,19 @@ async function dispatchExpress(
 
     const res = new http.ServerResponse(req);
     const chunks: Buffer[] = [];
-    (res as any).write = (chunk: any) => {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    (res as any).write = (chunk: any, encOrCb?: any, cb?: () => void) => {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const callback = typeof encOrCb === "function" ? encOrCb : cb;
+      if (callback) queueMicrotask(callback);
       return true;
     };
-    (res as any).end = (chunk?: any) => {
-      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    (res as any).end = (chunk?: any, encOrCb?: any, cb?: () => void) => {
+      if (chunk && typeof chunk !== "function") {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      const callback =
+        typeof chunk === "function" ? chunk : typeof encOrCb === "function" ? encOrCb : cb;
+      if (callback) queueMicrotask(callback);
       resolve({
         status: res.statusCode,
         headers: res.getHeaders(),
@@ -821,7 +833,12 @@ async function dispatchExpress(
     };
 
     (app as any)(req, res, (err: any) => {
-      if (err) reject(err);
+      if (err) {
+        reject(err);
+      } else if (!res.writableEnded) {
+        res.statusCode = 404;
+        res.end();
+      }
     });
   });
 }
@@ -1410,4 +1427,53 @@ test("Enhancements Phase 3: Stage B stream guard destroys non-HTML streams befor
     assert.equal(headerGuard.error.status, 413);
   }
   assert.equal(headerCapDestroyed, true);
+});
+
+test("Enhancements Phase 4: /api/health, security headers, and document CSP hash for index.html", async () => {
+  const realHtml = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  const hashes = computeInlineScriptHashes(realHtml);
+  assert.equal(hashes.length, 1);
+  assert.match(hashes[0], /^'sha256-[A-Za-z0-9+/=]+'$/);
+
+  const csp = buildDocumentCsp(hashes);
+  assert.match(csp, /default-src 'self'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.match(csp, /object-src 'none'/);
+  assert.ok(csp.includes(hashes[0]));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rip-phase4-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "index.html"), realHtml, "utf8");
+    fs.writeFileSync(path.join(tmpDir, "app.js"), "console.log('ok');", "utf8");
+
+    const app = createApp({ staticDir: tmpDir });
+
+    const health = await dispatchExpress(app, "GET", "/api/health");
+    assert.equal(health.status, 200);
+    assert.deepEqual(JSON.parse(health.bodyText), { ok: true });
+    assert.equal(health.headers["x-content-type-options"], "nosniff");
+    assert.equal(health.headers["x-frame-options"], "DENY");
+    assert.equal(health.headers["referrer-policy"], "no-referrer");
+    assert.equal(health.headers["x-powered-by"], undefined);
+
+    const apiMissing = await dispatchExpress(app, "GET", "/api/does-not-exist");
+    assert.equal(apiMissing.status, 404);
+
+    const rootPage = await dispatchExpress(app, "GET", "/");
+    assert.equal(rootPage.status, 200);
+    assert.equal(rootPage.headers["x-content-type-options"], "nosniff");
+    assert.equal(rootPage.headers["x-frame-options"], "DENY");
+    assert.equal(rootPage.headers["content-security-policy"], csp);
+
+    const spaRoute = await dispatchExpress(app, "GET", "/reader/preview");
+    assert.equal(spaRoute.status, 200);
+    assert.equal(spaRoute.headers["content-security-policy"], csp);
+
+    const jsAsset = await dispatchExpress(app, "GET", "/app.js");
+    assert.equal(jsAsset.status, 200);
+    assert.equal(jsAsset.headers["x-content-type-options"], "nosniff");
+    assert.equal(jsAsset.headers["content-security-policy"], undefined);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

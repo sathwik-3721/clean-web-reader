@@ -1,4 +1,6 @@
 import express from "express";
+import crypto from "node:crypto";
+import fs from "node:fs";
 import net from "node:net";
 import path from "path";
 import { createServer as createViteServer } from "vite";
@@ -538,6 +540,39 @@ export async function fetchSafeProxyImage(
   };
 }
 
+export function computeInlineScriptHashes(html: string): string[] {
+  const hashes: string[] = [];
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = scriptRe.exec(html)) !== null) {
+    const attrs = match[1] || "";
+    const body = match[2] || "";
+    if (!/\bsrc\s*=/i.test(attrs) && body.trim().length > 0) {
+      const digest = crypto.createHash("sha256").update(body, "utf8").digest("base64");
+      hashes.push(`'sha256-${digest}'`);
+    }
+  }
+  return hashes;
+}
+
+export function buildDocumentCsp(inlineScriptHashes: string[] = []): string {
+  const scriptSrc = ["'self'", ...inlineScriptHashes].join(" ");
+  return [
+    "default-src 'self'",
+    `script-src ${scriptSrc}`,
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' https: http: data: blob:",
+    "connect-src 'self'",
+    "manifest-src 'self'",
+    "worker-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'"
+  ].join("; ");
+}
+
 export function createApp(deps?: {
   httpGet?: HttpGetFn;
   lookupFn?: LookupAddressFn;
@@ -547,14 +582,22 @@ export function createApp(deps?: {
   imageRateLimiter?: SlidingWindowRateLimiter;
   budgetMs?: number;
   trustProxy?: boolean | number | string;
+  staticDir?: string;
 }) {
   const app = express();
+  app.disable("x-powered-by");
   const trustProxy =
     deps?.trustProxy ??
     (process.env.TRUST_PROXY === "1" ? 1 : process.env.TRUST_PROXY === "true");
   if (trustProxy) {
     app.set("trust proxy", trustProxy);
   }
+  app.use((_, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+  });
   app.use(express.json());
 
   const articleCache = deps?.articleCache ?? new TtlLruCache<ExtractedArticle>(200, 20 * 60 * 1000);
@@ -564,6 +607,11 @@ export function createApp(deps?: {
 
   const getClientIp = (req: express.Request): string =>
     normalizeRateLimitIp(req.ip || req.socket?.remoteAddress || "unknown");
+
+  // Readiness / liveness probe for containers and reverse proxies
+  app.get("/api/health", (_req, res) => {
+    res.json({ ok: true });
+  });
 
   // Image Proxy Route: streams validated public image URLs with MIME & size enforcement
   app.get("/api/proxy-image", async (req, res) => {
@@ -655,6 +703,37 @@ export function createApp(deps?: {
     return res.status(result.error.status).json(result.error.body);
   });
 
+  if (deps?.staticDir) {
+    const distPath = deps.staticDir;
+    const indexHtmlPath = path.join(distPath, "index.html");
+    let scriptHashes: string[] = [];
+    try {
+      if (fs.existsSync(indexHtmlPath)) {
+        scriptHashes = computeInlineScriptHashes(fs.readFileSync(indexHtmlPath, "utf8"));
+      }
+    } catch {
+      scriptHashes = [];
+    }
+    const documentCsp = buildDocumentCsp(scriptHashes);
+
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.toLowerCase().endsWith(".html")) {
+            res.setHeader("Content-Security-Policy", documentCsp);
+          }
+        }
+      })
+    );
+    app.get("*", (req, res) => {
+      if (req.path.startsWith("/api/")) {
+        return res.status(404).json({ error: "Not Found" });
+      }
+      res.setHeader("Content-Security-Policy", documentCsp);
+      return res.sendFile(indexHtmlPath);
+    });
+  }
+
   return app;
 }
 
@@ -662,21 +741,17 @@ async function startServer() {
   if (process.argv.includes("--prod")) {
     process.env.NODE_ENV = "production";
   }
-  const app = createApp();
+  const isProd = process.env.NODE_ENV === "production";
+  const distPath = path.join(process.cwd(), "dist");
+  const app = createApp(isProd ? { staticDir: distPath } : undefined);
   const PORT = 3000;
 
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa"
     });
     app.use(vite.middlewares);
-  } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
-    app.get("*all", (req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
-    });
   }
 
   app.listen(PORT, "0.0.0.0", () => {
