@@ -27,6 +27,7 @@ import { SavedLibrary } from './SavedLibrary';
 import { normalizeUrlForCache } from '../utils/storage';
 import { ReadInPeaceLogo } from './ReadInPeaceLogo';
 import { AppearancePopover } from './AppearancePopover';
+import { Tooltip } from './Tooltip';
 
 interface HomeViewProps {
   onSubmit: (url: string) => void;
@@ -444,15 +445,16 @@ export function HomeView({
                     <X size={16} strokeWidth={1.5} />
                   </button>
                 ) : !isLoading ? (
-                  <button
-                    type="button"
-                    onClick={handlePasteFromClipboard}
-                    title="Paste link from clipboard"
-                    className="h-9 px-3 inline-flex items-center gap-2 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    <ClipboardPaste size={14} strokeWidth={1.5} />
-                    <span className="hidden sm:inline">Paste</span>
-                  </button>
+                  <Tooltip content="Paste link from clipboard">
+                    <button
+                      type="button"
+                      onClick={handlePasteFromClipboard}
+                      className="h-9 px-3 inline-flex items-center gap-2 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-[color,background-color,transform] duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap"
+                    >
+                      <ClipboardPaste size={14} strokeWidth={1.5} />
+                      <span className="hidden sm:inline">Paste</span>
+                    </button>
+                  </Tooltip>
                 ) : null}
 
                 <button

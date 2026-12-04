@@ -12,6 +12,7 @@ import {
 import { HomeView } from './components/HomeView';
 import { ReaderToolbar } from './components/ReaderToolbar';
 import { ArticleReader } from './components/ArticleReader';
+import { TooltipProvider } from './components/Tooltip';
 import {
   getSavedArticles,
   initSavedArticlesStore,
@@ -504,7 +505,8 @@ export default function App() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-canvas text-ink transition-colors duration-200">
+    <TooltipProvider>
+      <div className="min-h-screen bg-canvas text-ink transition-colors duration-200">
       {status === 'success' && article ? (
         <>
           <ReaderToolbar
@@ -566,6 +568,7 @@ export default function App() {
           onUndoDelete={handleUndoDelete}
         />
       )}
-    </div>
+      </div>
+    </TooltipProvider>
   );
 }
