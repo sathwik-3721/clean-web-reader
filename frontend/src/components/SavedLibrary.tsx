@@ -19,6 +19,76 @@ import {
   SavedArticle,
 } from '../types';
 import { extractPlainTextFromHtml } from '../utils/storage';
+import { EditorialSelect, EditorialSelectOption } from './EditorialSelect';
+import { Tooltip } from './Tooltip';
+
+const SORT_OPTIONS: readonly EditorialSelectOption<LibrarySortOption>[] = [
+  { value: 'newest', label: 'Newest' },
+  { value: 'shortest', label: 'Shortest read' },
+  { value: 'title', label: 'Title A–Z' },
+];
+
+interface LibraryItemActionsProps {
+  item: SavedArticle;
+  onToggleFavorite: (id: string, e: React.MouseEvent) => void;
+  onToggleArchive: (id: string, e: React.MouseEvent) => void;
+  onDeleteArticle: (id: string, e: React.MouseEvent) => void;
+}
+
+function LibraryItemActions({
+  item,
+  onToggleFavorite,
+  onToggleArchive,
+  onDeleteArticle,
+}: LibraryItemActionsProps) {
+  return (
+    <div className="flex items-center gap-0.5 shrink-0">
+      <Tooltip content={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}>
+        <button
+          type="button"
+          onClick={(e) => onToggleFavorite(item.id, e)}
+          aria-label={item.isFavorite ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
+          aria-pressed={Boolean(item.isFavorite)}
+          className={`p-1.5 rounded-md transition-[color,background-color,transform] duration-150 active:scale-[0.97] hover:bg-subtle cursor-pointer ${
+            item.isFavorite
+              ? 'text-accent'
+              : 'text-ink-muted/75 group-hover:text-ink-muted hover:!text-accent'
+          }`}
+        >
+          <Star
+            size={14}
+            strokeWidth={1.5}
+            fill={item.isFavorite ? 'currentColor' : 'none'}
+          />
+        </button>
+      </Tooltip>
+      <Tooltip content={item.isArchived ? 'Move back to queue' : 'Archive article'}>
+        <button
+          type="button"
+          onClick={(e) => onToggleArchive(item.id, e)}
+          aria-label={item.isArchived ? `Unarchive ${item.title}` : `Archive ${item.title}`}
+          className="p-1.5 rounded-md text-ink-muted/75 group-hover:text-ink-muted hover:!text-ink hover:bg-subtle transition-[color,background-color,transform] duration-150 active:scale-[0.97] cursor-pointer"
+        >
+          {item.isArchived ? (
+            <ArchiveRestore size={14} strokeWidth={1.5} />
+          ) : (
+            <Archive size={14} strokeWidth={1.5} />
+          )}
+        </button>
+      </Tooltip>
+      <Tooltip content="Remove from library">
+        <button
+          type="button"
+          onClick={(e) => onDeleteArticle(item.id, e)}
+          aria-label={`Remove ${item.title} from library`}
+          className="p-1.5 rounded-md text-ink-muted/75 group-hover:text-ink-muted hover:!text-[color:var(--status-danger)] hover:bg-subtle transition-[color,background-color,transform] duration-150 active:scale-[0.97] cursor-pointer"
+        >
+          <Trash2 size={14} strokeWidth={1.5} />
+        </button>
+      </Tooltip>
+    </div>
+  );
+}
 
 interface SavedLibraryProps {
   articles: SavedArticle[];
@@ -247,23 +317,13 @@ export function SavedLibrary({
           </div>
 
           {/* Sort Selector */}
-          <div className="relative inline-flex items-center">
-            <ArrowUpDown
-              size={13}
-              strokeWidth={1.5}
-              className="absolute left-2.5 text-ink-muted pointer-events-none"
-            />
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as LibrarySortOption)}
-              aria-label="Sort saved articles"
-              className="h-9 pl-7 pr-6 text-xs font-medium rounded-lg bg-surface border border-hairline text-ink focus:border-accent focus:outline-none transition-colors cursor-pointer appearance-none"
-            >
-              <option value="newest">Newest</option>
-              <option value="shortest">Shortest read</option>
-              <option value="title">Title A–Z</option>
-            </select>
-          </div>
+          <EditorialSelect
+            value={sortBy}
+            options={SORT_OPTIONS}
+            onChange={setSortBy}
+            ariaLabel="Sort saved articles"
+            icon={<ArrowUpDown size={13} strokeWidth={1.5} />}
+          />
 
           {/* Grid / List Segmented Toggle */}
           <div
@@ -326,15 +386,16 @@ export function SavedLibrary({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmClear(true)}
-              className="h-9 px-3 inline-flex items-center gap-2 rounded-lg border border-transparent text-xs font-medium text-ink-muted hover:text-[color:var(--status-danger)] hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap"
-              title="Clear all saved articles"
-            >
-              <Trash2 size={14} strokeWidth={1.5} />
-              <span className="hidden sm:inline">Clear</span>
-            </button>
+            <Tooltip content="Clear all saved articles">
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="h-9 px-3 inline-flex items-center gap-2 rounded-lg border border-transparent text-xs font-medium text-ink-muted hover:text-[color:var(--status-danger)] hover:bg-subtle transition-[color,background-color,transform] duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 size={14} strokeWidth={1.5} />
+                <span className="hidden sm:inline">Clear</span>
+              </button>
+            </Tooltip>
           )}
         </div>
       </div>
@@ -515,9 +576,9 @@ export function SavedLibrary({
                 </div>
 
                 {/* Footer Row */}
-                <div className="px-5 py-3 border-t border-hairline/70 flex items-center justify-between gap-2 text-xs text-ink-muted">
-                  <div className="flex items-center gap-2 tabular-nums truncate">
-                    {item.readingTime && <span>{item.readingTime} min read</span>}
+                <div className="px-5 py-3 border-t border-hairline/70 flex items-center justify-between gap-3 text-xs text-ink-muted">
+                  <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0 flex-1 tabular-nums leading-relaxed">
+                    {item.readingTime && <span>{item.readingTime} min</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
                     {typeof item.lastScrollPercent === 'number' &&
@@ -525,52 +586,18 @@ export function SavedLibrary({
                       item.lastScrollPercent < 98 && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-accent">{item.lastScrollPercent}% read</span>
+                          <span className="text-accent whitespace-nowrap">{item.lastScrollPercent}% read</span>
                         </>
                       )}
                   </div>
 
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => onToggleFavorite(item.id, e)}
-                      aria-label={item.isFavorite ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
-                      aria-pressed={Boolean(item.isFavorite)}
-                      title={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-                      className={`p-1.5 rounded-md transition-[opacity,color,background-color] hover:bg-subtle cursor-pointer ${
-                        item.isFavorite
-                          ? 'text-accent opacity-100'
-                          : 'text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-accent'
-                      }`}
-                    >
-                      <Star
-                        size={14}
-                        strokeWidth={1.5}
-                        fill={item.isFavorite ? 'currentColor' : 'none'}
-                      />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => onToggleArchive(item.id, e)}
-                      aria-label={item.isArchived ? `Unarchive ${item.title}` : `Archive ${item.title}`}
-                      title={item.isArchived ? 'Move back to queue' : 'Archive article'}
-                      className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-ink hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
-                    >
-                      {item.isArchived ? (
-                        <ArchiveRestore size={14} strokeWidth={1.5} />
-                      ) : (
-                        <Archive size={14} strokeWidth={1.5} />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={(e) => onDeleteArticle(item.id, e)}
-                      aria-label={`Remove ${item.title} from library`}
-                      title="Remove from library"
-                      className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
-                    >
-                      <Trash2 size={14} strokeWidth={1.5} />
-                    </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <LibraryItemActions
+                      item={item}
+                      onToggleFavorite={onToggleFavorite}
+                      onToggleArchive={onToggleArchive}
+                      onDeleteArticle={onDeleteArticle}
+                    />
                     <span
                       aria-hidden="true"
                       className="p-1 text-ink-muted group-hover:text-accent transition-colors"
@@ -633,46 +660,12 @@ export function SavedLibrary({
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
                   </div>
-                  <button
-                    type="button"
-                    onClick={(e) => onToggleFavorite(item.id, e)}
-                    aria-label={item.isFavorite ? `Unfavorite ${item.title}` : `Favorite ${item.title}`}
-                    aria-pressed={Boolean(item.isFavorite)}
-                    title={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
-                    className={`p-1.5 rounded-md transition-[opacity,color,background-color] hover:bg-subtle cursor-pointer ${
-                      item.isFavorite
-                        ? 'text-accent opacity-100'
-                        : 'text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-accent'
-                    }`}
-                  >
-                    <Star
-                      size={14}
-                      strokeWidth={1.5}
-                      fill={item.isFavorite ? 'currentColor' : 'none'}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => onToggleArchive(item.id, e)}
-                    aria-label={item.isArchived ? `Unarchive ${item.title}` : `Archive ${item.title}`}
-                    title={item.isArchived ? 'Move back to queue' : 'Archive article'}
-                    className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-ink hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
-                  >
-                    {item.isArchived ? (
-                      <ArchiveRestore size={14} strokeWidth={1.5} />
-                    ) : (
-                      <Archive size={14} strokeWidth={1.5} />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => onDeleteArticle(item.id, e)}
-                    aria-label={`Remove ${item.title} from library`}
-                    title="Remove from library"
-                    className="p-1.5 rounded-md text-ink-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-[color:var(--status-danger)] hover:bg-subtle transition-[opacity,color,background-color] cursor-pointer"
-                  >
-                    <Trash2 size={14} strokeWidth={1.5} />
-                  </button>
+                  <LibraryItemActions
+                    item={item}
+                    onToggleFavorite={onToggleFavorite}
+                    onToggleArchive={onToggleArchive}
+                    onDeleteArticle={onDeleteArticle}
+                  />
                   <ArrowUpRight
                     size={16}
                     strokeWidth={1.5}

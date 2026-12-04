@@ -7,7 +7,7 @@ import path from "node:path";
 import { Duplex, Readable } from "node:stream";
 import { JSDOM } from "jsdom";
 import createDOMPurify from "dompurify";
-import { ARTICLE_SANITIZE_CONFIG } from "../src/utils/sanitizeConfig.ts";
+import { ARTICLE_SANITIZE_CONFIG } from "../frontend/src/utils/sanitizeConfig.ts";
 import {
   ExtractedArticle,
   SlidingWindowRateLimiter,
@@ -25,7 +25,7 @@ import {
   extractArticlePipeline,
   fetchSafeProxyImage,
   runCheerioExtraction
-} from "../server.ts";
+} from "../server/index.ts";
 import {
   clearAllSavedArticlesFromDb,
   deleteSavedArticleFromDb,
@@ -37,8 +37,8 @@ import {
   saveArticleToStorage,
   updateArticleFlagsInDb,
   updateArticleScrollProgress
-} from "../src/utils/storage.ts";
-import { articleToMarkdown, buildMarkdownFilename } from "../src/utils/markdownExport.ts";
+} from "../frontend/src/utils/storage.ts";
+import { articleToMarkdown, buildMarkdownFilename } from "../frontend/src/utils/markdownExport.ts";
 
 const publicLookup = async () => [{ address: "93.184.216.34" }];
 
@@ -1430,7 +1430,7 @@ test("Enhancements Phase 3: Stage B stream guard destroys non-HTML streams befor
 });
 
 test("Enhancements Phase 4: /api/health, security headers, and document CSP hash for index.html", async () => {
-  const realHtml = fs.readFileSync(path.join(process.cwd(), "index.html"), "utf8");
+  const realHtml = fs.readFileSync(path.join(process.cwd(), "frontend", "index.html"), "utf8");
   const hashes = computeInlineScriptHashes(realHtml);
   assert.equal(hashes.length, 1);
   assert.match(hashes[0], /^'sha256-[A-Za-z0-9+/=]+'$/);

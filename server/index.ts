@@ -24,17 +24,17 @@ import {
   normalizeCacheKey,
   readHtmlResponseWithGuard,
   selectPrimaryFailure
-} from "./server/extractionUtils.ts";
+} from "./extractionUtils.ts";
 import {
   tryDevToExtraction,
   tryMediumRssExtraction,
   trySubstackExtraction
-} from "./server/adapters.ts";
+} from "./adapters.ts";
 import {
   runCheerioExtraction,
   runMozillaReadability,
   tryJinaReaderFallback
-} from "./server/parsers.ts";
+} from "./parsers.ts";
 
 export type { ExtractedArticle };
 export {
@@ -763,7 +763,7 @@ const isDirectRun =
   typeof process !== "undefined" &&
   Array.isArray(process.argv) &&
   Boolean(process.argv[1]) &&
-  /server\.(ts|js|cjs|mjs)$/i.test(process.argv[1]);
+  /(?:server|index)\.(ts|js|cjs|mjs)$/i.test(process.argv[1]);
 
 if (isDirectRun) {
   startServer();

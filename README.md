@@ -44,7 +44,7 @@ A distraction-free web reader that fetches article URLs, strips away ads, popups
 
 | Command | Description |
 | :--- | :--- |
-| `npm run dev` | Run the Express + Vite development server via `tsx server.ts` |
+| `npm run dev` | Run the Express + Vite development server via `tsx server/index.ts` |
 | `npm run lint` | Run TypeScript type-checking (`tsc --noEmit`) |
 | `npm test` | Run the automated backend & utility test suite (`tsx --test tests/*.test.ts`) |
 | `npm run clean` | Remove build outputs (`dist/` and `dist-server/`) |
@@ -63,6 +63,6 @@ docker run -d -p 3000:3000 --name read-in-peace read-in-peace
 
 No API keys are required to run the app. Only optional runtime flags are read from `process.env`:
 
-- `NODE_ENV` — Set to `production` to serve the built `dist/` bundle instead of Vite dev middleware ([server.ts](server.ts)).
+- `NODE_ENV` — Set to `production` to serve the built `dist/` bundle instead of Vite dev middleware ([server/index.ts](server/index.ts)).
 - `TRUST_PROXY` — Set to `'1'` (or `'true'`) when running behind a reverse proxy so per-IP rate limiting reads the client IP accurately.
 - `DISABLE_HMR` — Set to `'true'` to disable Vite HMR and file watching ([vite.config.ts](vite.config.ts#L17-L19)).

@@ -50,6 +50,11 @@
   --status-warn-bg: rgba(146, 64, 14, 0.06);
   --status-warn-border: rgba(146, 64, 14, 0.18);
   --status-success: #166534;
+  --tooltip-bg: #111318;
+  --tooltip-fg: #FAFAFA;
+  --tooltip-border: rgba(17, 19, 24, 0.9);
+  --tooltip-kbd-bg: rgba(255, 255, 255, 0.14);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: light;
 }
 
@@ -77,6 +82,11 @@
   --status-warn-bg: rgba(133, 77, 14, 0.07);
   --status-warn-border: rgba(133, 77, 14, 0.2);
   --status-success: #14532D;
+  --tooltip-bg: #1C1917;
+  --tooltip-fg: #F7F4EE;
+  --tooltip-border: rgba(28, 25, 23, 0.9);
+  --tooltip-kbd-bg: rgba(247, 244, 238, 0.14);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: light;
 }
 
@@ -104,6 +114,11 @@
   --status-warn-bg: rgba(251, 191, 36, 0.08);
   --status-warn-border: rgba(251, 191, 36, 0.22);
   --status-success: #86EFAC;
+  --tooltip-bg: #222736;
+  --tooltip-fg: #F1F3F7;
+  --tooltip-border: #374054;
+  --tooltip-kbd-bg: rgba(255, 255, 255, 0.08);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   color-scheme: dark;
 }
 
@@ -442,6 +457,49 @@ dialog::backdrop {
   font-weight: 600;
   color: var(--text-secondary);
   background-color: var(--bg-subtle);
+}
+
+/* ============================================================================
+   EDITORIAL POPOVER & TOOLTIP MOTION PRIMITIVES
+   ============================================================================ */
+
+.editorial-popover {
+  transform-origin: var(--popover-origin, top right);
+  opacity: 0;
+  transform: scale(0.96) translateY(-2px);
+  transition: opacity 130ms var(--ease-out), transform 130ms var(--ease-out);
+}
+
+.editorial-popover[data-open="true"] {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition-duration: 180ms;
+}
+
+.editorial-tooltip {
+  transform-origin: var(--tooltip-origin, center bottom);
+  opacity: 0;
+  transform: scale(0.96) translateY(2px);
+  transition: opacity 100ms var(--ease-out), transform 100ms var(--ease-out);
+}
+
+.editorial-tooltip[data-open="true"] {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transition-duration: 140ms;
+}
+
+.editorial-tooltip[data-instant="true"] {
+  transition-duration: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .editorial-popover,
+  .editorial-tooltip {
+    transform: none !important;
+    transition-property: opacity !important;
+    transition-duration: 90ms !important;
+  }
 }
 
 /* ============================================================================

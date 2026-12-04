@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ArticleData, ReaderPreferences, TocHeading } from '../types';
 import { ARTICLE_SANITIZE_CONFIG } from '../utils/sanitizeConfig';
+import { Tooltip } from './Tooltip';
 
 interface ArticleReaderProps {
   article: ArticleData;
@@ -342,19 +343,20 @@ export function ArticleReader({
       {/* Floating Exit Focus Mode Control */}
       {isFocusMode && (
         <div className="no-print fixed top-4 right-4 z-50">
-          <button
-            type="button"
-            onClick={onExitFocusMode}
-            style={{ boxShadow: 'var(--shadow-subtle)' }}
-            className="inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-surface/90 backdrop-blur-md border border-hairline text-xs font-medium text-ink-secondary hover:text-ink transition-opacity duration-200 opacity-75 hover:opacity-100 focus:opacity-100 cursor-pointer"
-            title="Exit focus mode (Esc)"
-          >
-            <Minimize2 size={13} />
-            <span>Exit focus</span>
-            <kbd className="hidden sm:inline font-mono text-[10px] text-ink-muted ml-0.5">
-              Esc
-            </kbd>
-          </button>
+          <Tooltip content="Exit focus mode" shortcut="Esc" side="bottom">
+            <button
+              type="button"
+              onClick={onExitFocusMode}
+              style={{ boxShadow: 'var(--shadow-subtle)' }}
+              className="inline-flex items-center gap-2 h-9 px-3 rounded-lg bg-surface/90 backdrop-blur-md border border-hairline text-xs font-medium text-ink-secondary hover:text-ink transition-[opacity,color,transform] duration-200 opacity-75 hover:opacity-100 focus:opacity-100 active:scale-[0.97] cursor-pointer"
+            >
+              <Minimize2 size={13} />
+              <span>Exit focus</span>
+              <kbd className="hidden sm:inline font-mono text-[10px] text-ink-muted ml-0.5">
+                Esc
+              </kbd>
+            </button>
+          </Tooltip>
         </div>
       )}
 

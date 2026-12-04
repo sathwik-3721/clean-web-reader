@@ -15,6 +15,7 @@ import {
 import { ReaderPreferences } from '../types';
 import { ReadInPeaceLogo } from './ReadInPeaceLogo';
 import { AppearancePopover } from './AppearancePopover';
+import { Tooltip } from './Tooltip';
 
 interface ReaderToolbarProps {
   articleTitle: string;
@@ -92,20 +93,21 @@ export function ReaderToolbar({
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
         {/* Left: Back to Library */}
         <div className="flex items-center gap-3 min-w-0 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex items-center gap-2 h-9 px-2.5 rounded-lg text-xs sm:text-sm font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-colors cursor-pointer whitespace-nowrap shrink-0 group"
-            title="Return to saved library"
-          >
-            <ArrowLeft
-              size={16}
-              strokeWidth={1.5}
-              className="group-hover:-translate-x-0.5 transition-transform shrink-0"
-            />
-            <ReadInPeaceLogo size={20} variant="mark" />
-            <span className="hidden xs:inline">Library</span>
-          </button>
+          <Tooltip content="Return to saved library" side="bottom">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-2 h-9 px-2.5 rounded-lg text-xs sm:text-sm font-medium text-ink-secondary hover:text-ink hover:bg-subtle transition-[color,background-color,transform] duration-150 active:scale-[0.97] cursor-pointer whitespace-nowrap shrink-0 group"
+            >
+              <ArrowLeft
+                size={16}
+                strokeWidth={1.5}
+                className="group-hover:-translate-x-0.5 transition-transform shrink-0"
+              />
+              <ReadInPeaceLogo size={20} variant="mark" />
+              <span className="hidden xs:inline">Library</span>
+            </button>
+          </Tooltip>
         </div>
 
         {/* Center: Quiet Scrolled Title + Progress + Offline State */}
@@ -153,43 +155,45 @@ export function ReaderToolbar({
 
           {/* Table of Contents Toggle */}
           {tocCount > 0 && (
-            <button
-              type="button"
-              onClick={onToggleToc}
-              aria-pressed={isTocOpen}
-              aria-label="Toggle table of contents"
-              title="Table of contents (T)"
-              className={`inline-flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                isTocOpen
-                  ? 'bg-accent-soft border-accent/30 text-accent'
-                  : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
-              }`}
-            >
-              <List size={14} strokeWidth={1.5} />
-              <span className="hidden lg:inline">Contents</span>
-              <span className="text-[11px] font-mono tabular-nums opacity-75">
-                {tocCount}
-              </span>
-            </button>
+            <Tooltip content="Table of contents" shortcut="T" side="bottom">
+              <button
+                type="button"
+                onClick={onToggleToc}
+                aria-pressed={isTocOpen}
+                aria-label="Toggle table of contents"
+                className={`inline-flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-medium transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 cursor-pointer ${
+                  isTocOpen
+                    ? 'bg-accent-soft border-accent/30 text-accent'
+                    : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
+                }`}
+              >
+                <List size={14} strokeWidth={1.5} />
+                <span className="hidden lg:inline">Contents</span>
+                <span className="text-[11px] font-mono tabular-nums opacity-75">
+                  {tocCount}
+                </span>
+              </button>
+            </Tooltip>
           )}
 
           {/* Quick Actions Dropdown (Copy Clean Text, Share, Print, Refresh) */}
           <div ref={actionsRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setActionsOpen((prev) => !prev)}
-              aria-expanded={actionsOpen}
-              aria-haspopup="menu"
-              aria-label="Article actions"
-              title="Article actions"
-              className={`inline-flex items-center justify-center h-9 w-9 rounded-lg border transition-colors shrink-0 cursor-pointer ${
-                actionsOpen
-                  ? 'bg-subtle border-hairline text-ink'
-                  : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
-              }`}
-            >
-              <MoreHorizontal size={16} strokeWidth={1.5} />
-            </button>
+            <Tooltip content="Article actions" side="bottom">
+              <button
+                type="button"
+                onClick={() => setActionsOpen((prev) => !prev)}
+                aria-expanded={actionsOpen}
+                aria-haspopup="menu"
+                aria-label="Article actions"
+                className={`inline-flex items-center justify-center h-9 w-9 rounded-lg border transition-[color,background-color,border-color,transform] duration-150 active:scale-[0.97] shrink-0 cursor-pointer ${
+                  actionsOpen
+                    ? 'bg-subtle border-hairline text-ink'
+                    : 'bg-surface border-hairline text-ink-secondary hover:text-ink hover:bg-subtle/60'
+                }`}
+              >
+                <MoreHorizontal size={16} strokeWidth={1.5} />
+              </button>
+            </Tooltip>
 
             {actionsOpen && (
               <div
@@ -271,16 +275,17 @@ export function ReaderToolbar({
           </div>
 
           {/* Focus Mode Toggle */}
-          <button
-            type="button"
-            onClick={onToggleFocusMode}
-            aria-pressed={isFocusMode}
-            aria-label="Enter distraction-free focus mode"
-            title="Focus mode (F)"
-            className="inline-flex items-center justify-center h-9 w-9 rounded-lg border border-hairline bg-surface text-ink-secondary hover:text-ink hover:bg-subtle/60 transition-colors shrink-0 cursor-pointer"
-          >
-            {isFocusMode ? <Minimize2 size={16} strokeWidth={1.5} /> : <Maximize2 size={16} strokeWidth={1.5} />}
-          </button>
+          <Tooltip content={isFocusMode ? 'Exit focus mode' : 'Focus mode'} shortcut="F" side="bottom">
+            <button
+              type="button"
+              onClick={onToggleFocusMode}
+              aria-pressed={isFocusMode}
+              aria-label="Enter distraction-free focus mode"
+              className="inline-flex items-center justify-center h-9 w-9 rounded-lg border border-hairline bg-surface text-ink-secondary hover:text-ink hover:bg-subtle/60 transition-[color,background-color,transform] duration-150 active:scale-[0.97] shrink-0 cursor-pointer"
+            >
+              {isFocusMode ? <Minimize2 size={16} strokeWidth={1.5} /> : <Maximize2 size={16} strokeWidth={1.5} />}
+            </button>
+          </Tooltip>
         </div>
       </div>
     </header>
