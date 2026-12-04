@@ -33,6 +33,7 @@ export interface ArticleData {
 export interface SavedArticle extends ArticleData {
   id: string;
   savedAt: number;
+  lastScrollPercent?: number;
 }
 
 export type ErrorType =

@@ -42,6 +42,8 @@ interface HomeViewProps {
   onUpdatePreferences: (partial: Partial<ReaderPreferences>) => void;
   libraryViewMode: LibraryViewMode;
   onChangeLibraryViewMode: (mode: LibraryViewMode) => void;
+  undoTitle?: string | null;
+  onUndoDelete?: () => void;
 }
 
 const CURATED_ESSAYS = [
@@ -85,6 +87,8 @@ export function HomeView({
   onUpdatePreferences,
   libraryViewMode,
   onChangeLibraryViewMode,
+  undoTitle,
+  onUndoDelete,
 }: HomeViewProps) {
   const [url, setUrl] = useState('');
   const [isFocused, setIsFocused] = useState(false);
@@ -113,6 +117,26 @@ export function HomeView({
       triggerShake();
     }
   }, [error]);
+
+  // Press `/` anywhere outside form controls to focus the URL input
+  useEffect(() => {
+    const handleSlashFocus = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (aboutDialogRef.current?.open) return;
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+      if (isTyping) return;
+      e.preventDefault();
+      inputRef.current?.focus();
+    };
+    window.addEventListener('keydown', handleSlashFocus);
+    return () => window.removeEventListener('keydown', handleSlashFocus);
+  }, []);
 
   // Fallback light-dismiss for browsers without <dialog closedby="any">
   useEffect(() => {
@@ -623,6 +647,8 @@ export function HomeView({
             onSelectArticle={onSelectRecentArticle}
             onDeleteArticle={onDeleteRecentArticle}
             onClearAll={onClearAllRecent}
+            undoTitle={undoTitle}
+            onUndoDelete={onUndoDelete}
           />
         )}
 

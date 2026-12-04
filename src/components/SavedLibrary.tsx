@@ -17,6 +17,8 @@ interface SavedLibraryProps {
   onSelectArticle: (article: SavedArticle) => void;
   onDeleteArticle: (id: string, e: React.MouseEvent) => void;
   onClearAll: () => void;
+  undoTitle?: string | null;
+  onUndoDelete?: () => void;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -55,6 +57,8 @@ export function SavedLibrary({
   onSelectArticle,
   onDeleteArticle,
   onClearAll,
+  undoTitle,
+  onUndoDelete,
 }: SavedLibraryProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSource, setSelectedSource] = useState<string>('all');
@@ -124,6 +128,20 @@ export function SavedLibrary({
             Every article you extract is automatically saved locally so you can revisit and search it instantaneously without re-fetching.
           </p>
         </div>
+        {undoTitle && onUndoDelete && (
+          <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-hairline bg-surface px-4 py-3 text-xs">
+            <span className="text-ink-secondary truncate">
+              Removed <strong className="font-medium text-ink">{undoTitle}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={onUndoDelete}
+              className="font-medium text-accent hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Undo
+            </button>
+          </div>
+        )}
       </section>
     );
   }
@@ -378,6 +396,14 @@ export function SavedLibrary({
                     {item.readingTime && <span>{item.readingTime} min read</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
+                    {typeof item.lastScrollPercent === 'number' &&
+                      item.lastScrollPercent > 2 &&
+                      item.lastScrollPercent < 98 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-accent">{item.lastScrollPercent}% read</span>
+                        </>
+                      )}
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
@@ -440,6 +466,14 @@ export function SavedLibrary({
 
                 <div className="flex items-center gap-3 shrink-0">
                   <div className="hidden sm:flex items-center gap-2 text-xs text-ink-muted tabular-nums">
+                    {typeof item.lastScrollPercent === 'number' &&
+                      item.lastScrollPercent > 2 &&
+                      item.lastScrollPercent < 98 && (
+                        <>
+                          <span className="text-accent">{item.lastScrollPercent}% read</span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                     {item.readingTime && <span>{item.readingTime} min</span>}
                     {item.readingTime && item.wordCount && <span aria-hidden="true">·</span>}
                     {item.wordCount && <span>{item.wordCount.toLocaleString()} words</span>}
@@ -462,6 +496,24 @@ export function SavedLibrary({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {undoTitle && onUndoDelete && (
+        <div
+          style={{ boxShadow: 'var(--shadow-popover)' }}
+          className="fixed bottom-5 right-5 z-50 max-w-sm flex items-center gap-3 rounded-xl border border-hairline bg-surface px-4 py-3 text-xs"
+        >
+          <span className="text-ink-secondary truncate">
+            Removed <strong className="font-medium text-ink">{undoTitle}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={onUndoDelete}
+            className="font-medium text-accent hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Undo
+          </button>
         </div>
       )}
     </section>

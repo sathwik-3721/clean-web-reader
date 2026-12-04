@@ -187,6 +187,7 @@ export function isValidSavedArticle(item: unknown): item is SavedArticle {
   if (candidate.url !== undefined && typeof candidate.url !== "string") return false;
   if (candidate.image !== undefined && typeof candidate.image !== "string") return false;
   if (candidate.publishedAt !== undefined && typeof candidate.publishedAt !== "string") return false;
+  if (candidate.lastScrollPercent !== undefined && typeof candidate.lastScrollPercent !== "number") return false;
   return true;
 }
 
@@ -211,15 +212,25 @@ function sortArticlesDesc(articles: SavedArticle[]): SavedArticle[] {
   return [...articles].sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
 }
 
-function buildSavedArticleItem(article: ArticleData): { savedItem: SavedArticle; normalizedNew: string } {
+function buildSavedArticleItem(article: ArticleData & Partial<SavedArticle>): {
+  savedItem: SavedArticle;
+  normalizedNew: string;
+} {
   const normalizedNew = normalizeUrlForCache(article.url);
-  const id = article.url ? normalizedNew : `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const id = article.url
+    ? normalizedNew
+    : article.id || `art_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const clampedScroll =
+    typeof article.lastScrollPercent === "number" && Number.isFinite(article.lastScrollPercent)
+      ? Math.min(100, Math.max(0, Math.round(article.lastScrollPercent)))
+      : undefined;
   return {
     normalizedNew,
     savedItem: {
       ...article,
       id,
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      ...(clampedScroll !== undefined ? { lastScrollPercent: clampedScroll } : {})
     }
   };
 }
@@ -417,6 +428,85 @@ export async function clearAllSavedArticlesFromDb(idbFactory?: IDBFactory): Prom
     await txDone(tx);
   } catch (err) {
     console.warn("[Storage] Failed to clear articles from IndexedDB:", err);
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Update the reading scroll percentage (0-100) for a saved article without reordering savedAt.
+ */
+export async function updateArticleScrollProgress(
+  idOrUrl: string,
+  scrollPercent: number,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  if (!idOrUrl) return [];
+  const clamped = Math.min(100, Math.max(0, Math.round(scrollPercent)));
+  const targetNorm = normalizeUrlForCache(idOrUrl);
+
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    const list = getSavedArticles();
+    const idx = list.findIndex((item) => matchesIdOrUrl(item, idOrUrl, targetNorm));
+    if (idx === -1) return sortArticlesDesc(list);
+    list[idx] = { ...list[idx], lastScrollPercent: clamped };
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // ignore storage quota errors on scroll-progress updates
+    }
+    return sortArticlesDesc(list);
+  }
+
+  try {
+    const existing = await readAllFromDb(db);
+    const match = existing.find((item) => matchesIdOrUrl(item, idOrUrl, targetNorm));
+    if (!match) return existing;
+
+    const updatedItem: SavedArticle = { ...match, lastScrollPercent: clamped };
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(updatedItem);
+    await txDone(tx);
+
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] Failed to persist scroll progress:", err);
+    return [];
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Restore a previously deleted SavedArticle with its original id, savedAt, and scroll progress.
+ */
+export async function restoreSavedArticleInDb(
+  saved: SavedArticle,
+  idbFactory?: IDBFactory
+): Promise<SavedArticle[]> {
+  const db = await openArticlesDb(idbFactory);
+  if (!db) {
+    const current = getSavedArticles();
+    const targetNorm = normalizeUrlForCache(saved.url);
+    const filtered = current.filter((item) => !matchesIdOrUrl(item, saved.id, targetNorm));
+    const restored = sortArticlesDesc([saved, ...filtered]).slice(0, MAX_SAVED_ARTICLES);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(restored));
+    } catch {
+      // ignore fallback quota errors
+    }
+    return restored;
+  }
+
+  try {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    tx.objectStore(IDB_STORE).put(saved);
+    await txDone(tx);
+    return await readAllFromDb(db);
+  } catch (err) {
+    console.warn("[Storage] Failed to restore article to IndexedDB:", err);
+    return [];
   } finally {
     db.close();
   }

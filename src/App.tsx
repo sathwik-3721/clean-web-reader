@@ -17,6 +17,8 @@ import {
   initSavedArticlesStore,
   saveArticleToDb,
   deleteSavedArticleFromDb,
+  restoreSavedArticleInDb,
+  updateArticleScrollProgress,
   clearAllSavedArticlesFromDb,
   normalizeUrlForCache,
   getReaderPreferences,
@@ -24,6 +26,7 @@ import {
   getLibraryViewMode,
   saveLibraryViewMode,
 } from './utils/storage';
+import { downloadArticleMarkdown } from './utils/markdownExport';
 import { updateFaviconForTheme } from './utils/favicon';
 
 export default function App() {
@@ -47,27 +50,22 @@ export default function App() {
   );
   const [tocCount, setTocCount] = useState<number>(0);
   const [scrollPercent, setScrollPercent] = useState<number>(0);
+  const [initialScrollPercent, setInitialScrollPercent] = useState<number>(0);
   const [showCompactTitle, setShowCompactTitle] = useState<boolean>(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [undoItem, setUndoItem] = useState<SavedArticle | null>(null);
 
   // Saved articles (migrated & persisted in IndexedDB with synchronous localStorage seed)
   const [savedArticles, setSavedArticles] = useState<SavedArticle[]>(() =>
     getSavedArticles()
   );
 
-  useEffect(() => {
-    let active = true;
-    initSavedArticlesStore().then((articles) => {
-      if (active) setSavedArticles(articles);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeFetchControllerRef = useRef<AbortController | null>(null);
+  const latestScrollRef = useRef<{ key: string; percent: number } | null>(null);
 
   // Sync theme to document root (`data-theme` and `.dark` class) and persist preferences
   useEffect(() => {
@@ -99,7 +97,7 @@ export default function App() {
     }, 2200);
   }, []);
 
-  // Reader keyboard shortcuts: `F` toggles Focus Mode, `Escape` exits Focus Mode
+  // Reader keyboard shortcuts: `F` Focus Mode, `T` Table of Contents, `Escape` Exit Focus Mode
   useEffect(() => {
     if (status !== 'success' || !article) return;
 
@@ -109,6 +107,7 @@ export default function App() {
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
           target.isContentEditable);
 
       if (e.key === 'Escape' && isFocusMode) {
@@ -116,150 +115,212 @@ export default function App() {
         return;
       }
 
-      if (!isTyping && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setIsFocusMode((prev) => !prev);
+      if (!isTyping && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'f') {
+          e.preventDefault();
+          setIsFocusMode((prev) => !prev);
+        } else if (key === 't' && tocCount > 0) {
+          e.preventDefault();
+          setIsTocOpen((prev) => !prev);
+        }
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [status, article, isFocusMode]);
+  }, [status, article, isFocusMode, tocCount]);
 
-  const openArticleView = useCallback((data: ArticleData, cached: boolean) => {
-    setArticle(data);
-    setIsFromCache(cached);
-    setStatus('success');
-    setAppError(null);
-    setLoadingStage(null);
-    setIsFocusMode(false);
-    setScrollPercent(0);
-    setShowCompactTitle(false);
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+  const openArticleView = useCallback(
+    (data: ArticleData, cached: boolean, resumeScroll = 0) => {
+      setArticle(data);
+      setIsFromCache(cached);
+      setStatus('success');
+      setAppError(null);
+      setLoadingStage(null);
+      setIsFocusMode(false);
+      setScrollPercent(resumeScroll > 2 ? resumeScroll : 0);
+      setInitialScrollPercent(resumeScroll > 2 ? resumeScroll : 0);
+      setShowCompactTitle(false);
+      latestScrollRef.current = null;
+      if (resumeScroll <= 2) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    []
+  );
 
-  const fetchArticle = async (url: string, forceNetwork = false) => {
-    if (activeFetchControllerRef.current) {
-      activeFetchControllerRef.current.abort();
-      activeFetchControllerRef.current = null;
-    }
+  const fetchArticle = useCallback(
+    async (
+      url: string,
+      forceNetwork = false,
+      knownSavedArticles?: SavedArticle[]
+    ) => {
+      if (activeFetchControllerRef.current) {
+        activeFetchControllerRef.current.abort();
+        activeFetchControllerRef.current = null;
+      }
 
-    const normalizedInput = normalizeUrlForCache(url);
-    const cachedItem = !forceNetwork
-      ? savedArticles.find(
-          (item) => item.url && normalizeUrlForCache(item.url) === normalizedInput
-        )
-      : null;
+      const pool = knownSavedArticles ?? savedArticles;
+      const normalizedInput = normalizeUrlForCache(url);
+      const cachedItem = !forceNetwork
+        ? pool.find(
+            (item) => item.url && normalizeUrlForCache(item.url) === normalizedInput
+          )
+        : null;
 
-    if (cachedItem) {
-      void saveArticleToDb(cachedItem).then(setSavedArticles);
-      openArticleView(cachedItem, true);
-      return;
-    }
-
-    const controller = new AbortController();
-    activeFetchControllerRef.current = controller;
-
-    setIsFromCache(false);
-    setStatus('loading');
-    setAppError(null);
-
-    setLoadingStage({
-      stage: 'fetching',
-      step: 2,
-      totalSteps: 4,
-      label: 'Fetching article',
-      description: 'Connecting to host server and downloading web page',
-    });
-
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => {
-      setLoadingStage((prev) => {
-        if (!prev || prev.stage !== 'fetching') return prev;
-        return {
-          ...prev,
-          description:
-            'Direct server slow or restricting bots; querying public web archive mirror',
-        };
-      });
-    }, 2200);
-
-    try {
-      const response = await axios.post(
-        '/api/fetch-article',
-        {
-          url,
-          forceRefresh: forceNetwork,
-        },
-        { signal: controller.signal }
-      );
-
-      if (controller.signal.aborted) return;
-      if (timerRef.current) clearTimeout(timerRef.current);
-
-      setLoadingStage({
-        stage: 'rendering',
-        step: 4,
-        totalSteps: 4,
-        label: 'Preparing reading view',
-        description: 'Formatting editorial typography and saving an offline copy',
-      });
-
-      const updatedList = await saveArticleToDb(response.data);
-      if (controller.signal.aborted) return;
-      setSavedArticles(updatedList);
-      openArticleView(response.data, false);
-    } catch (error: any) {
-      if (axios.isCancel(error) || controller.signal.aborted) {
+      if (cachedItem) {
+        void saveArticleToDb(cachedItem).then(setSavedArticles);
+        openArticleView(cachedItem, true, cachedItem.lastScrollPercent ?? 0);
         return;
       }
-      if (timerRef.current) clearTimeout(timerRef.current);
-      console.error('Fetch article error:', error);
-      setStatus('error');
-      setLoadingStage(null);
 
-      if (error.response?.data) {
-        const data = error.response.data;
-        setAppError({
-          title: data.error || 'Extraction Failed',
-          message: data.message || data.error || 'Could not fetch this article.',
-          type: data.errorType || 'unknown',
-          suggestion: data.suggestion,
-          status: error.response.status,
-          url,
+      const controller = new AbortController();
+      activeFetchControllerRef.current = controller;
+
+      setIsFromCache(false);
+      setStatus('loading');
+      setAppError(null);
+
+      setLoadingStage({
+        stage: 'fetching',
+        step: 2,
+        totalSteps: 4,
+        label: 'Fetching article',
+        description: 'Connecting to host server and downloading web page',
+      });
+
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => {
+        setLoadingStage((prev) => {
+          if (!prev || prev.stage !== 'fetching') return prev;
+          return {
+            ...prev,
+            description:
+              'Direct server slow or restricting bots; querying public web archive mirror',
+          };
         });
-      } else if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-        setAppError({
-          title: 'Request Timed Out',
-          message: 'The request took too long to complete. The server may be unreachable.',
-          type: 'timeout',
-          suggestion: 'Please verify the website is online and try again in a few moments.',
-          url,
+      }, 2200);
+
+      try {
+        const response = await axios.post(
+          '/api/fetch-article',
+          {
+            url,
+            forceRefresh: forceNetwork,
+          },
+          { signal: controller.signal }
+        );
+
+        if (controller.signal.aborted) return;
+        if (timerRef.current) clearTimeout(timerRef.current);
+
+        setLoadingStage({
+          stage: 'rendering',
+          step: 4,
+          totalSteps: 4,
+          label: 'Preparing reading view',
+          description: 'Formatting editorial typography and saving an offline copy',
         });
-      } else {
-        setAppError({
-          title: 'Network Connection Issue',
-          message: error.message || 'Unable to connect to the article extractor.',
-          type: 'network_error',
-          suggestion: 'Check your internet connection or try a different article address.',
-          url,
-        });
+
+        const updatedList = await saveArticleToDb(response.data);
+        if (controller.signal.aborted) return;
+        setSavedArticles(updatedList);
+        openArticleView(response.data, false, 0);
+      } catch (error: any) {
+        if (axios.isCancel(error) || controller.signal.aborted) {
+          return;
+        }
+        if (timerRef.current) clearTimeout(timerRef.current);
+        console.error('Fetch article error:', error);
+        setStatus('error');
+        setLoadingStage(null);
+
+        if (error.response?.data) {
+          const data = error.response.data;
+          setAppError({
+            title: data.error || 'Extraction Failed',
+            message: data.message || data.error || 'Could not fetch this article.',
+            type: data.errorType || 'unknown',
+            suggestion: data.suggestion,
+            status: error.response.status,
+            url,
+          });
+        } else if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
+          setAppError({
+            title: 'Request Timed Out',
+            message: 'The request took too long to complete. The server may be unreachable.',
+            type: 'timeout',
+            suggestion: 'Please verify the website is online and try again in a few moments.',
+            url,
+          });
+        } else {
+          setAppError({
+            title: 'Network Connection Issue',
+            message: error.message || 'Unable to connect to the article extractor.',
+            type: 'network_error',
+            suggestion: 'Check your internet connection or try a different article address.',
+            url,
+          });
+        }
       }
-    }
-  };
+    },
+    [savedArticles, openArticleView]
+  );
+
+  // Initialize IndexedDB store once on mount and support ?url= deep-link / bookmarklet entry
+  useEffect(() => {
+    let active = true;
+    initSavedArticlesStore().then((articles) => {
+      if (!active) return;
+      setSavedArticles(articles);
+
+      const params = new URLSearchParams(window.location.search);
+      const deepUrl = params.get('url')?.trim();
+      if (deepUrl) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash}`;
+        window.history.replaceState({}, '', cleanUrl);
+        void fetchArticle(deepUrl, false, articles);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSelectRecentArticle = (saved: SavedArticle) => {
     void saveArticleToDb(saved).then(setSavedArticles);
-    openArticleView(saved, true);
+    openArticleView(saved, true, saved.lastScrollPercent ?? 0);
   };
 
   const handleDeleteRecentArticle = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    const removed = savedArticles.find((item) => item.id === id) || null;
     setSavedArticles((prev) => prev.filter((item) => item.id !== id));
     void deleteSavedArticleFromDb(id).then(setSavedArticles);
+
+    if (removed) {
+      setUndoItem(removed);
+      if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = setTimeout(() => {
+        setUndoItem(null);
+      }, 5500);
+    }
   };
 
+  const handleUndoDelete = useCallback(() => {
+    if (!undoItem) return;
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    const toRestore = undoItem;
+    setUndoItem(null);
+    void restoreSavedArticleInDb(toRestore).then((restoredList) => {
+      if (restoredList.length > 0) setSavedArticles(restoredList);
+    });
+  }, [undoItem]);
+
   const handleClearAllRecent = () => {
+    if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
+    setUndoItem(null);
     setSavedArticles([]);
     void clearAllSavedArticlesFromDb();
   };
@@ -270,9 +331,18 @@ export default function App() {
       activeFetchControllerRef.current = null;
     }
     if (timerRef.current) clearTimeout(timerRef.current);
+    if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+    if (latestScrollRef.current) {
+      const { key, percent } = latestScrollRef.current;
+      latestScrollRef.current = null;
+      void updateArticleScrollProgress(key, percent).then((list) => {
+        if (list.length > 0) setSavedArticles(list);
+      });
+    }
     setArticle(null);
     setIsFromCache(false);
     setIsFocusMode(false);
+    setInitialScrollPercent(0);
     setStatus('idle');
     setAppError(null);
     setLoadingStage(null);
@@ -292,11 +362,29 @@ export default function App() {
     (percent: number, passedHeader: boolean) => {
       setScrollPercent(percent);
       setShowCompactTitle(passedHeader);
+      const activeKey = article?.url || article?.title;
+      if (!activeKey) return;
+      latestScrollRef.current = { key: activeKey, percent };
+      if (scrollSaveTimerRef.current) clearTimeout(scrollSaveTimerRef.current);
+      scrollSaveTimerRef.current = setTimeout(() => {
+        void updateArticleScrollProgress(activeKey, percent).then((list) => {
+          if (list.length > 0) setSavedArticles(list);
+        });
+      }, 800);
     },
-    []
+    [article]
   );
 
-  // Quick Reader Actions: Copy Clean Text, Share, Print
+  // Quick Reader Actions: Copy Clean Text, Download Markdown, Share, Print
+  const handleDownloadMarkdown = useCallback(() => {
+    if (!article) return;
+    try {
+      downloadArticleMarkdown(article);
+      showTransientFeedback('Downloaded Markdown');
+    } catch {
+      showTransientFeedback('Unable to export Markdown');
+    }
+  }, [article, showTransientFeedback]);
   const handleCopyCleanText = useCallback(async () => {
     if (!article) return;
     try {
@@ -371,12 +459,14 @@ export default function App() {
             scrollPercent={scrollPercent}
             showCompactTitle={showCompactTitle}
             onCopyCleanText={handleCopyCleanText}
+            onDownloadMarkdown={handleDownloadMarkdown}
             onShareArticle={handleShareArticle}
             onPrintArticle={handlePrintArticle}
             actionFeedback={actionFeedback}
           />
           <ArticleReader
             article={article}
+            initialScrollPercent={initialScrollPercent}
             preferences={preferences}
             isFocusMode={isFocusMode}
             onExitFocusMode={() => setIsFocusMode(false)}
@@ -405,6 +495,8 @@ export default function App() {
           onUpdatePreferences={handleUpdatePreferences}
           libraryViewMode={libraryViewMode}
           onChangeLibraryViewMode={handleChangeLibraryViewMode}
+          undoTitle={undoItem?.title ?? null}
+          onUndoDelete={handleUndoDelete}
         />
       )}
     </div>

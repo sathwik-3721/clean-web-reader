@@ -25,9 +25,12 @@ import {
   deleteSavedArticleFromDb,
   initSavedArticlesStore,
   isValidSavedArticle,
+  restoreSavedArticleInDb,
   saveArticleToDb,
-  saveArticleToStorage
+  saveArticleToStorage,
+  updateArticleScrollProgress
 } from "../src/utils/storage.ts";
+import { articleToMarkdown, buildMarkdownFilename } from "../src/utils/markdownExport.ts";
 
 const publicLookup = async () => [{ address: "93.184.216.34" }];
 
@@ -1012,6 +1015,155 @@ test("Review fixes: deleteSavedArticleFromDb also deletes legacy localStorage fa
     await deleteSavedArticleFromDb("https://example.com/fallback-item");
     const parsed = JSON.parse(legacyStorage.get("clean_web_reader_saved_articles_v1") || "[]");
     assert.equal(parsed.length, 0);
+  } finally {
+    (globalThis as any).window = prevWindow;
+  }
+});
+
+test("Enhancements Phase 1: articleToMarkdown and buildMarkdownFilename convert structured article HTML cleanly", () => {
+  assert.equal(buildMarkdownFilename("  Hello: World / Guide?  "), "hello-world-guide.md");
+  assert.equal(buildMarkdownFilename("!!!"), "article.md");
+
+  const parser = new JSDOM("").window.DOMParser as unknown as typeof DOMParser;
+  const md = articleToMarkdown(
+    {
+      title: "Sample Post",
+      author: "Ada Lovelace",
+      image: "",
+      publishedAt: "2026-05-01",
+      url: "https://example.com/posts/sample",
+      wordCount: 42,
+      readingTime: 1,
+      contentHtml: `
+        <h2>Overview</h2>
+        <p>Read <strong>bold</strong>, <em>italic</em>, <code>inline()</code>, and <a href="https://example.com/docs">docs</a>.</p>
+        <blockquote><p>Quoted wisdom</p></blockquote>
+        <ul>
+          <li>First item
+            <ul><li>Nested bullet</li></ul>
+          </li>
+          <li>Second item</li>
+        </ul>
+        <pre><code class="language-ts">const x = 1;</code></pre>
+        <table>
+          <thead><tr><th>Key</th><th>Val</th></tr></thead>
+          <tbody><tr><td>A</td><td>1</td></tr></tbody>
+        </table>
+        <figure>
+          <img src="https://example.com/pic.png" alt="Diagram" />
+          <figcaption>Figure 1</figcaption>
+        </figure>
+      `
+    },
+    parser
+  );
+
+  assert.match(md, /^# Sample Post/);
+  assert.match(md, /\*By Ada Lovelace · 2026-05-01\*/);
+  assert.match(md, /Source: https:\/\/example\.com\/posts\/sample/);
+  assert.match(md, /## Overview/);
+  assert.match(md, /\*\*bold\*\*, \*italic\*, `inline\(\)`, and \[docs\]\(https:\/\/example\.com\/docs\)/);
+  assert.match(md, /> Quoted wisdom/);
+  assert.match(md, /- First item\n  - Nested bullet\n- Second item/);
+  assert.match(md, /```ts\nconst x = 1;\n```/);
+  assert.match(md, /\| Key \| Val \|\n\| --- \| --- \|\n\| A \| 1 \|/);
+  assert.match(md, /!\[Diagram\]\(https:\/\/example\.com\/pic\.png\)\n\n\*Figure 1\*/);
+});
+
+test("Enhancements Phase 1: scroll progress updates clamp bounds and deleted articles restore intact", async () => {
+  const storeMap = new Map<string, any>();
+  const prevWindow = (globalThis as any).window;
+  (globalThis as any).window = undefined;
+
+  const mockIdbFactory = {
+    open: () => {
+      const req: any = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          createObjectStore: () => ({ createIndex: () => {} }),
+          close: () => {},
+          transaction: () => {
+            let scheduledComplete = false;
+            const scheduleComplete = () => {
+              if (scheduledComplete) return;
+              scheduledComplete = true;
+              setTimeout(() => tx.oncomplete?.(), 0);
+            };
+            const tx: any = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore: () => ({
+                getAll: () => {
+                  const r: any = { result: Array.from(storeMap.values()), onsuccess: null, onerror: null };
+                  queueMicrotask(() => {
+                    r.onsuccess?.();
+                    scheduleComplete();
+                  });
+                  return r;
+                },
+                put: (item: any) => {
+                  storeMap.set(item.id, item);
+                  scheduleComplete();
+                },
+                delete: (id: string) => {
+                  storeMap.delete(id);
+                  scheduleComplete();
+                },
+                clear: () => {
+                  storeMap.clear();
+                  scheduleComplete();
+                }
+              })
+            };
+            return tx;
+          }
+        },
+        onsuccess: null,
+        onerror: null,
+        onupgradeneeded: null,
+        onblocked: null
+      };
+      queueMicrotask(() => req.onsuccess?.());
+      return req;
+    }
+  } as unknown as IDBFactory;
+
+  try {
+    const savedList = await saveArticleToDb(
+      {
+        title: "Scroll & Undo Target",
+        author: "Tester",
+        image: "",
+        publishedAt: "",
+        contentHtml: "<p>Body content</p>",
+        url: "https://example.com/scroll-target",
+        wordCount: 2,
+        readingTime: 1
+      },
+      mockIdbFactory
+    );
+    assert.equal(savedList.length, 1);
+    const originalSavedAt = savedList[0].savedAt;
+
+    const updated = await updateArticleScrollProgress("https://example.com/scroll-target", 63.6, mockIdbFactory);
+    assert.equal(updated.length, 1);
+    assert.equal(updated[0].lastScrollPercent, 64);
+    assert.equal(updated[0].savedAt, originalSavedAt);
+
+    const clamped = await updateArticleScrollProgress("https://example.com/scroll-target", 145, mockIdbFactory);
+    assert.equal(clamped[0].lastScrollPercent, 100);
+
+    const deletedSnapshot = clamped[0];
+    const afterDelete = await deleteSavedArticleFromDb(deletedSnapshot.id, mockIdbFactory);
+    assert.equal(afterDelete.length, 0);
+
+    const restored = await restoreSavedArticleInDb(deletedSnapshot, mockIdbFactory);
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].id, deletedSnapshot.id);
+    assert.equal(restored[0].savedAt, originalSavedAt);
+    assert.equal(restored[0].lastScrollPercent, 100);
+    assert.equal(isValidSavedArticle(restored[0]), true);
   } finally {
     (globalThis as any).window = prevWindow;
   }

@@ -5,6 +5,7 @@ import {
   Maximize2,
   Minimize2,
   Copy,
+  Download,
   Share2,
   Printer,
   RotateCw,
@@ -31,6 +32,7 @@ interface ReaderToolbarProps {
   scrollPercent: number;
   showCompactTitle: boolean;
   onCopyCleanText: () => void;
+  onDownloadMarkdown: () => void;
   onShareArticle: () => void;
   onPrintArticle: () => void;
   actionFeedback: string | null;
@@ -52,6 +54,7 @@ export function ReaderToolbar({
   scrollPercent,
   showCompactTitle,
   onCopyCleanText,
+  onDownloadMarkdown,
   onShareArticle,
   onPrintArticle,
   actionFeedback,
@@ -155,7 +158,7 @@ export function ReaderToolbar({
               onClick={onToggleToc}
               aria-pressed={isTocOpen}
               aria-label="Toggle table of contents"
-              title="Table of contents"
+              title="Table of contents (T)"
               className={`inline-flex items-center justify-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 isTocOpen
                   ? 'bg-accent-soft border-accent/30 text-accent'
@@ -205,6 +208,19 @@ export function ReaderToolbar({
                 >
                   <Copy size={14} strokeWidth={1.5} className="text-ink-secondary shrink-0" />
                   <span>Copy clean text</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onDownloadMarkdown();
+                    setActionsOpen(false);
+                  }}
+                  className="w-full px-4 py-2 flex items-center gap-2 text-ink hover:bg-subtle transition-colors text-left cursor-pointer"
+                >
+                  <Download size={14} strokeWidth={1.5} className="text-ink-secondary shrink-0" />
+                  <span>Download Markdown</span>
                 </button>
 
                 <button
